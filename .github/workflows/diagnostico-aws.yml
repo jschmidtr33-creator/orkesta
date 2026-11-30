@@ -31,16 +31,30 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          echo "==> Contactos de Prospección enviados en 3 días: motivo de la verificación | enviados | rebotes"
-          q "SELECT CASE WHEN ct.email_check_reason LIKE 'Formato%' THEN 'por formato del dominio'
-                         WHEN ct.email_check_reason LIKE 'Rebot%' THEN 'rebotó (motivo original perdido)'
-                         WHEN ct.email_check_reason IS NULL THEN '-' ELSE left(ct.email_check_reason,40) END,
-                count(DISTINCT r.id), count(DISTINCT r.id) FILTER (WHERE r.status='bounced')
-             FROM orkesta.campaign_messages m JOIN orkesta.campaign_recipients r ON r.id=m.recipient_id JOIN orkesta.contacts ct ON ct.id=r.contact_id
-             WHERE m.sent_at > now()-interval '3 days' AND ct.source='investigacion' GROUP BY 1 ORDER BY 2 DESC;"
-          echo "==> Evidencia de los formatos usados: evidencia (verificados+confirmados+llegaron) | dominios | rebotes acumulados"
-          q "SELECT CASE WHEN coalesce(verified,0)+coalesce(confirmed,0)+coalesce(delivered,0) <= 1 THEN '1'
-                         WHEN coalesce(verified,0)+coalesce(confirmed,0)+coalesce(delivered,0) <= 3 THEN '2-3' ELSE '4+' END,
-                count(*), sum(bounced)
-             FROM orkesta.pattern_stats WHERE updated_at > now()-interval '10 days' GROUP BY 1 ORDER BY 1;"
+          U="(SELECT id FROM orkesta.users WHERE full_name ILIKE '%holst%')"
+          echo "==> Usuarias que coinciden: $(q "SELECT count(*) FROM orkesta.users WHERE full_name ILIKE '%holst%'")"
+          echo "==> Buzones: id8 | estado | error | límite | calentamiento | ajuste | próximo envío (Bogotá) | ahora (Bogotá)"
+          q "SELECT left(id::text,8), status, left(coalesce(error,'-'),80), daily_limit, warmup, smart_volume,
+                to_char(next_send_after AT TIME ZONE 'America/Bogota','MM-DD HH24:MI'), to_char(now() AT TIME ZONE 'America/Bogota','MM-DD HH24:MI')
+             FROM orkesta.mailboxes WHERE user_id IN $U;"
+          echo "==> Hoy por buzón: id8 | enviados | rebotes | bloqueos | último envío (Bogotá)"
+          q "SELECT left(m.mailbox_id::text,8), count(DISTINCT m.recipient_id), count(DISTINCT m.recipient_id) FILTER (WHERE r.status='bounced'),
+                count(DISTINCT m.recipient_id) FILTER (WHERE r.status='blocked'), to_char(max(m.sent_at) AT TIME ZONE 'America/Bogota','HH24:MI')
+             FROM orkesta.campaign_messages m JOIN orkesta.campaign_recipients r ON r.id=m.recipient_id
+             WHERE m.mailbox_id IN (SELECT id FROM orkesta.mailboxes WHERE user_id IN $U)
+               AND m.sent_at > date_trunc('day', now() AT TIME ZONE 'America/Bogota') AT TIME ZONE 'America/Bogota' GROUP BY 1;"
+          echo "==> Campañas: id8 | buzón8 | estado | pendientes que ya tocan | de ellos estimados (1er correo) | pendientes futuros | días | horario | zona | auto_paused"
+          q "SELECT left(c.id::text,8), left(c.mailbox_id::text,8), c.status,
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.next_send_at <= now()),
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.next_send_at <= now() AND r.step=0 AND ct.email_status='estimado'),
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.next_send_at > now()),
+                coalesce(c.settings->>'send_days','-'), coalesce(c.settings->>'send_from','-')||'-'||coalesce(c.settings->>'send_to','-'),
+                coalesce(c.settings->>'timezone','-'), coalesce(left(c.settings->>'auto_paused_at',16),'-')
+             FROM orkesta.campaigns c LEFT JOIN orkesta.campaign_recipients r ON r.campaign_id=c.id LEFT JOIN orkesta.contacts ct ON ct.id=r.contact_id
+             WHERE c.mailbox_id IN (SELECT id FROM orkesta.mailboxes WHERE user_id IN $U) AND c.status IN ('active','paused')
+             GROUP BY c.id ORDER BY c.status, 4 DESC;"
+          echo "==> Claves de horario de una campaña activa"
+          q "SELECT string_agg(k, ', ') FROM orkesta.campaigns c, jsonb_object_keys(c.settings) k WHERE c.status='active' AND c.mailbox_id IN (SELECT id FROM orkesta.mailboxes WHERE user_id IN $U) GROUP BY c.id LIMIT 1;"
+          echo "==> Registro del motor (última hora)"
+          docker compose logs --since 60m app 2>/dev/null | grep -iE "campaign|send|gmail" | grep -viE "GET /|POST /api/track" | tail -15 | cut -c1-200
           REMOTE
