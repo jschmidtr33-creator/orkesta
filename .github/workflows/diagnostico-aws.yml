@@ -31,6 +31,10 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
+          echo "==> Versión de la base: $(q "SELECT version_num FROM orkesta.alembic_version" 2>&1; q "SELECT version_num FROM public.alembic_version" 2>&1)"
+          echo "==> Bloqueados con texto de retraso (todas las campañas): $(q "SELECT count(*) FROM orkesta.campaign_recipients WHERE status='blocked' AND lower(coalesce(error,'')) LIKE '%(delay)%'")"
+          echo "==> Registro del último despliegue"
+          docker compose logs --since 40m app 2>/dev/null | grep -iE "release|alembic|migra|Running upgrade" | tail -8 | cut -c1-200
           C="(SELECT id FROM orkesta.campaigns WHERE name ILIKE '%Club Elite%' AND name ILIKE '%Retail%')"
           echo "==> Campañas que coinciden: $(q "SELECT count(*) FROM orkesta.campaigns WHERE id IN $C")"
           echo "==> Estado de destinatarios: estado | paso | próximo envío programado | n"
