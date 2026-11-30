@@ -7,7 +7,10 @@ Prospección solo muestra un correo cuando hay evidencia real de que funciona:
    empresa cliente: lo que una verificó lo aprovechan todas.
 2. La persona trabaja en un dominio cuyo formato de correo ya está confirmado (otra persona
    del mismo dominio, con el mismo formato, fue verificada, respondió o recibió sin rebote) y
-   el dominio no acepta cualquier dirección (catch-all).
+   el dominio no acepta cualquier dirección (catch-all). OJO: esto es una DEDUCCIÓN, no una
+   comprobación de esa dirección: en empresas grandes la persona puede haberse ido o usar otra
+   variante. Por eso se muestra como «Formato del dominio» y se guarda como estimado (las
+   campañas lo envían con cuidado), nunca como validado.
 
 Lo demás no se muestra: al guardar el contacto se busca y se verifica (con créditos).
 """
@@ -29,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 FRESH_DAYS = 180  # una verificación de buzón vale 6 meses (la gente cambia de empresa)
 SAFE_STATUSES = ("confirmado", "verificado")
+
+
+def by_pattern(why: str) -> bool:
+    """La explicación es de un correo deducido del formato del dominio (no comprobado)."""
+    return why.startswith("Formato ")
 
 
 def pattern_evidence(st: PatternStat) -> int:
@@ -92,8 +100,11 @@ class Trust:
             return "Correo confirmado por una respuesta"
         return "Correo verificado por ORKESTA" if status == "verificado" else ""
 
-    def check(self, email: str, first: str, last: str, domain: str) -> tuple[bool, str]:
-        """(¿es seguro?, explicación)."""
+    def check(
+        self, email: str, first: str, last: str, domain: str, *, allow_pattern: bool = True
+    ) -> tuple[bool, str]:
+        """(¿es seguro?, explicación). Con ``allow_pattern=False`` solo cuenta la prueba de la
+        dirección exacta (respuesta, verificación o envío que llegó)."""
         email = (email or "").strip().lower()
         if "@" not in email:
             return False, ""
@@ -106,7 +117,7 @@ class Trust:
                 proof = self._address(session, email)
                 if proof:
                     return True, proof
-                if catch_all or best is None:
+                if catch_all or best is None or not allow_pattern:
                     return False, ""
                 if detect_pattern(first, last, email) != best.pattern:
                     return False, ""

@@ -480,7 +480,8 @@ def save_people(
             "industry": (data.get("industry") or "")[:200] or None,
             "industry_code": classify(data.get("industry") or "") or None,
         }
-        estimated = bool(email) and data.get("email_status") == "estimado"
+        # «formato»: deducido del formato confirmado del dominio, sin comprobar esa dirección.
+        estimated = bool(email) and data.get("email_status") in ("estimado", "formato")
         # Correo que ORKESTA ya sabe que funciona (verificado, confirmado o con el formato
         # confirmado del dominio): queda listo para campañas sin gastar una verificación.
         verified = bool(email) and data.get("email_status") == "verificado"
@@ -503,6 +504,8 @@ def save_people(
                 contact.status = "validado"
                 contact.email_checked_at = datetime.now(UTC)
                 contact.email_check_reason = (why or "Verificado por ORKESTA")[:300]
+            elif estimated and why:
+                contact.email_check_reason = why[:300]
             session.add(contact)
             created += 1
             new_contacts.append(contact)

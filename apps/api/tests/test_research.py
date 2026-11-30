@@ -192,6 +192,8 @@ def test_save_people_to_contacts_with_provenance_and_list(
     run = _run(client, session_factory, companies=["bancoandino.co"])
     ids = [p["id"] for p in run["people"]]
     assert ids
+    diana_row = next(p for p in run["people"] if p["data"]["email"] == "dcastro@bancoandino.co")
+    assert diana_row["data"]["email_status"] == "formato"  # deducido, no comprobado
     result = client.post(
         f"/api/research/runs/{run['id']}/save", json={"ids": ids, "new_list": "Banca CO"}
     ).json()
@@ -205,8 +207,10 @@ def test_save_people_to_contacts_with_provenance_and_list(
         diana = session.scalar(select(Contact).where(Contact.email == "dcastro@bancoandino.co"))
         assert diana is not None and diana.source == "investigacion"
         assert diana.level_code == "gerente" and diana.area_code == "marketing"
-        # El formato ya está confirmado en ORKESTA: el contacto llega validado, sin gastar crédito.
-        assert diana.email_status == "valido" and diana.status == "validado"
+        # El formato del dominio está confirmado, pero ESA dirección no se comprobó: llega como
+        # estimada (las campañas la envían al final y con tope diario), nunca como validada.
+        assert diana.email_status == "estimado" and diana.status == "nuevo"
+        assert (diana.email_check_reason or "").startswith("Formato inicial + apellido")
         point = session.scalar(
             select(DataPoint).where(DataPoint.contact_id == diana.id, DataPoint.field == "email")
         )
