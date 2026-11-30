@@ -523,7 +523,7 @@ def test_campaign_auto_pauses_with_high_failure_rate(
         assert c is not None
         svc._guard(s, c, Mailbox(user_id=None, email="a@b.co"))
         assert c.status == "paused" and c.settings["auto_paused_at"]
-        assert c.settings["guard_base"] == {"contacted": 25, "failed": 6}
+        assert c.settings["guard_base"] == {"contacted": 25, "failed": 6, "bounced": 0}
         # Reanudada, sigue protegida: no se vuelve a pausar por lo ya medido...
         c.status = "active"
         svc._guard(s, c, Mailbox(user_id=None, email="a@b.co"))
@@ -532,6 +532,58 @@ def test_campaign_auto_pauses_with_high_failure_rate(
         c.settings = {**c.settings, "guard_base": {"contacted": 5, "failed": 0}}
         svc._guard(s, c, Mailbox(user_id=None, email="a@b.co"))
         assert c.status == "paused"
+
+
+def test_bounces_pause_campaign_and_rest_the_mailbox(
+    client: TestClient, session_factory: sessionmaker[Session], database: tuple[str, str]
+) -> None:
+    """Direcciones inexistentes: la campaña se pausa con 8 % (antes del 15 % general) y el buzón
+    que hoy rebota demasiado descansa hasta mañana en todas sus campañas."""
+    import secrets as _secrets
+
+    from orkesta.campaigns.models import Campaign, Mailbox, Message, Recipient
+    from orkesta.core.db import set_context
+    from orkesta.data.models import Contact
+
+    register(client, "ana@lacteos.co")
+    cid = client.post("/api/campaigns", json={"name": "Lista dudosa"}).json()["id"]
+    with psycopg.connect(database[0], autocommit=True) as conn:
+        tid = conn.execute("SELECT tenant_id FROM orkesta.campaigns").fetchone()[0]
+    with session_factory.begin() as s:
+        set_context(s, tenant_id=tid)
+        c = s.get(Campaign, uuid.UUID(cid))
+        assert c is not None
+        c.status = "active"
+        mb = Mailbox(tenant_id=tid, email="ana@lacteos.co", refresh_token="x", daily_limit=100)
+        s.add(mb)
+        s.flush()
+        for i in range(40):
+            contact = Contact(tenant_id=tid, dedup_key=f"b{i}", first_name="A", last_name="B",
+                              full_name="A B", email=f"p{i}@x.co", status="nuevo",
+                              source="manual", search_text="")  # fmt: skip
+            s.add(contact)
+            s.flush()
+            r = Recipient(tenant_id=tid, campaign_id=c.id, contact_id=contact.id, email=contact.email,
+                          status="bounced" if i < 4 else "completed", step=1, sent_count=1)  # fmt: skip
+            s.add(r)
+            s.flush()
+            s.add(Message(tenant_id=tid, campaign_id=c.id, recipient_id=r.id, mailbox_id=mb.id,
+                          step=0, subject="Hola", token=_secrets.token_urlsafe(24)))  # fmt: skip
+        s.flush()
+        # 4 de 40 (10 %) no existen: bajo el 15 % general, pero se pausa por correos inexistentes.
+        svc._guard(s, c, mb)
+        assert c.status == "paused"
+        # 4 rebotes hoy no alcanzan el freno del buzón (mínimo 5)...
+        assert svc._brake(s, mb, svc._tz("America/Bogota")) is False
+        r5 = s.scalars(select(Recipient).where(Recipient.status == "completed")).first()
+        assert r5 is not None
+        r5.status = "bounced"
+        s.flush()
+        # ...con 5 de 40 (12,5 %) el buzón descansa hasta mañana.
+        assert svc._brake(s, mb, svc._tz("America/Bogota")) is True
+        assert mb.next_send_after is not None and mb.next_send_after > svc.now() + timedelta(
+            hours=1
+        )
 
 
 def test_delete_draft_and_sent_campaigns(

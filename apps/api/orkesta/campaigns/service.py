@@ -1402,16 +1402,24 @@ def _undo_bounce(session: Session, campaign: Campaign, recipient: Recipient) -> 
 
 AUTO_PAUSE_MIN = 20  # envíos antes de evaluar
 AUTO_PAUSE_RATE = 0.15  # rebotes + bloqueos sobre contactados
+# Direcciones inexistentes: es lo que más castiga la reputación (Google pide menos de 2-3 %).
+# Una lista con 8 % o más de rebotes duros se pausa antes, aunque casi no la bloqueen.
+BOUNCE_PAUSE_RATE = 0.08
+BOUNCE_PAUSE_MIN = 4  # al menos 4 rebotes, para no pausar por una mala racha corta
+# Freno del buzón: si HOY rebota demasiado, ese buzón descansa hasta mañana (todas sus campañas).
+BRAKE_MIN = 5
+BRAKE_RATE = 0.08
 
 
 def _guard(session: Session, campaign: Campaign, mailbox: Mailbox) -> None:
     """Protege la reputación del buzón: pausa la campaña si rebota o la bloquean demasiado."""
     if campaign.status != "active":
         return
-    contacted, failed = session.execute(
+    contacted, failed, bounced = session.execute(
         select(
             func.count().filter(Recipient.sent_count > 0),
             func.count().filter(Recipient.status.in_(("bounced", "blocked"))),
+            func.count().filter(Recipient.status == "bounced"),
         ).where(Recipient.campaign_id == campaign.id)
     ).one()
     # Tras una pausa automática y su reanudación la protección sigue: se mide lo enviado desde
@@ -1419,19 +1427,63 @@ def _guard(session: Session, campaign: Campaign, mailbox: Mailbox) -> None:
     base = campaign.settings.get("guard_base") or {}
     new_contacted = contacted - int(base.get("contacted", 0))
     new_failed = failed - int(base.get("failed", 0))
+    new_bounced = bounced - int(base.get("bounced", 0))
     rate = int(campaign.settings.get("pause_rate", round(AUTO_PAUSE_RATE * 100))) / 100
-    if new_contacted < AUTO_PAUSE_MIN or new_failed / new_contacted < rate:
+    if new_contacted < AUTO_PAUSE_MIN:
+        return
+    too_many_failed = new_failed / new_contacted >= rate
+    too_many_bounced = (
+        new_bounced >= BOUNCE_PAUSE_MIN and new_bounced / new_contacted >= BOUNCE_PAUSE_RATE
+    )
+    if not (too_many_failed or too_many_bounced):
         return
     campaign.status = "paused"
+    base = {"contacted": contacted, "failed": failed, "bounced": bounced}
     campaign.settings = {**campaign.settings, "auto_paused_at": now().isoformat(),
-                         "guard_base": {"contacted": contacted, "failed": failed}}  # fmt: skip
-    share = round(100 * new_failed / new_contacted)
+                         "guard_base": base}  # fmt: skip
+    if too_many_bounced and not too_many_failed:
+        share = round(100 * new_bounced / new_contacted)
+        title = f"Pausamos «{campaign.name}»: {share} % de correos inexistentes"
+        body = ("La lista tiene direcciones que no existen y eso daña la reputación de tu dominio. "
+                "Envía solo a correos validados (en «Audiencia», «Solo los de mayor confianza») "
+                "o valida la lista antes de reanudar.")  # fmt: skip
+    else:
+        share = round(100 * new_failed / new_contacted)
+        title = f"Pausamos «{campaign.name}»: {share} % de rebotes"
+        body = "Para cuidar la reputación de tu correo. Revisa los rebotes antes de reanudar."
     notify(
         session, tenant_id=campaign.tenant_id, user_id=mailbox.user_id or campaign.created_by,
-        kind="reply", title=f"Pausamos «{campaign.name}»: {share} % de rebotes",
-        body="Para cuidar la reputación de tu correo. Revisa los rebotes antes de reanudar.",
-        link=f"/app/campanas/{campaign.id}",
+        kind="reply", title=title, body=body, link=f"/app/campanas/{campaign.id}",
     )  # fmt: skip
+
+
+def _brake(session: Session, mailbox: Mailbox, tz: ZoneInfo) -> bool:
+    """Freno del buzón: si hoy ya rebotaron demasiadas direcciones enviadas desde él, no envía
+    más hasta mañana, en ninguna campaña. Mañana sigue solo (con el volumen ajustado)."""
+    if mailbox.next_send_after is not None and mailbox.next_send_after > now() + timedelta(hours=1):
+        return True  # ya frenado
+    start = _day_start(tz)
+    sent, bounced = session.execute(
+        select(
+            func.count(func.distinct(Message.recipient_id)),
+            func.count(func.distinct(Message.recipient_id)).filter(Recipient.status == "bounced"),
+        )
+        .select_from(Message).join(Recipient, Recipient.id == Message.recipient_id)
+        .where(Message.mailbox_id == mailbox.id, Message.sent_at >= start)
+    ).one()  # fmt: skip
+    if int(bounced) < BRAKE_MIN or int(bounced) / max(1, int(sent)) < BRAKE_RATE:
+        return False
+    mailbox.next_send_after = start + timedelta(days=1)
+    share = round(100 * int(bounced) / max(1, int(sent)))
+    notify(
+        session, tenant_id=mailbox.tenant_id, user_id=mailbox.user_id,
+        kind="reply", title=f"Tu correo descansa hasta mañana: {share} % de rebotes hoy",
+        body=(f"Hoy rebotaron {bounced} de {sent} correos enviados desde {mailbox.email}. "
+              "Seguir enviando a direcciones que no existen hace que Google y Microsoft marquen "
+              "tu dominio. Mañana sigue solo; antes, revisa la lista de esas campañas."),
+        link="/app/campanas",
+    )  # fmt: skip
+    return True
 
 
 def _finish_if_done(session: Session, campaign: Campaign) -> None:
@@ -1514,6 +1566,11 @@ def tick(factory: sessionmaker[Session]) -> int:
                 if mailbox.status == "active":
                     check_replies(session, campaign, mailbox)
                     _guard(session, campaign, mailbox)
+                    _brake(
+                        session,
+                        mailbox,
+                        _tz(str(campaign.settings.get("timezone", "America/Bogota"))),
+                    )
                     if any(s.get("variant_b") and not s.get("winner") for s in campaign.steps):
                         decide_winners(session, campaign)
                 _finish_if_done(session, campaign)
