@@ -3,10 +3,13 @@ import {
   ArrowLeft,
   Brush,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Eye,
   FilePlus2,
   Files,
+  GripVertical,
   LayoutTemplate,
   Mail,
   Package,
@@ -894,6 +897,10 @@ export function ProposalEditor() {
     queryFn: () => api<Proposal>(`/api/proposals/${id}`),
   });
   const p = query.data;
+  // Reordenar secciones: se arrastran desde el asa (o con las flechas, en el celular).
+  const [dragArmed, setDragArmed] = useState<number | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
   const [draft, setDraft] = useState<
     | (Pick<
         Proposal,
@@ -1020,6 +1027,13 @@ export function ProposalEditor() {
       ...draft,
       items: draft.items.map((it, j) => (j === i ? { ...it, ...patch } : it)),
     });
+  const moveSection = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= draft.sections.length) return;
+    const next = [...draft.sections];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    setDraft({ ...draft, sections: next });
+  };
   const setSection = (i: number, patch: Partial<Section>) =>
     setDraft({
       ...draft,
@@ -1353,9 +1367,72 @@ export function ProposalEditor() {
                 {draft.sections.map((s, i) => (
                   <div
                     key={s.key + i}
-                    className="rounded-xl border border-ork-line p-3"
+                    draggable={!locked && dragArmed === i}
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(i));
+                      setDragging(i);
+                    }}
+                    onDragEnd={() => {
+                      setDragging(null);
+                      setDragOver(null);
+                      setDragArmed(null);
+                    }}
+                    onDragOver={(e) => {
+                      if (dragging === null) return;
+                      e.preventDefault();
+                      if (dragOver !== i) setDragOver(i);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragging !== null) moveSection(dragging, i);
+                      setDragging(null);
+                      setDragOver(null);
+                      setDragArmed(null);
+                    }}
+                    className={cx(
+                      "rounded-xl border p-3 transition",
+                      dragging === i && "opacity-40",
+                      dragOver === i && dragging !== null && dragging !== i
+                        ? "border-ork-blue ring-2 ring-ork-blue/30"
+                        : "border-ork-line",
+                    )}
                   >
                     <div className="mb-2 flex items-center gap-2">
+                      {!locked && draft.sections.length > 1 && (
+                        <span className="flex items-center">
+                          <button
+                            type="button"
+                            aria-label={`Arrastrar para mover la sección ${s.title}`}
+                            title="Arrastra para reordenar"
+                            onPointerDown={() => setDragArmed(i)}
+                            onPointerUp={() => dragging === null && setDragArmed(null)}
+                            className="ork-focus cursor-grab rounded p-1 text-ork-mist hover:bg-ork-ink/5 hover:text-ork-ink active:cursor-grabbing"
+                          >
+                            <GripVertical className="size-4" aria-hidden />
+                          </button>
+                          <span className="flex flex-col">
+                            <button
+                              type="button"
+                              aria-label={`Subir la sección ${s.title}`}
+                              disabled={i === 0}
+                              onClick={() => moveSection(i, i - 1)}
+                              className="ork-focus rounded px-0.5 text-ork-mist hover:text-ork-ink disabled:opacity-30"
+                            >
+                              <ChevronUp className="size-3.5" aria-hidden />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Bajar la sección ${s.title}`}
+                              disabled={i === draft.sections.length - 1}
+                              onClick={() => moveSection(i, i + 1)}
+                              className="ork-focus rounded px-0.5 text-ork-mist hover:text-ork-ink disabled:opacity-30"
+                            >
+                              <ChevronDown className="size-3.5" aria-hidden />
+                            </button>
+                          </span>
+                        </span>
+                      )}
                       <input
                         aria-label="Título de la sección"
                         disabled={locked}
