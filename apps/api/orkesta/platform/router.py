@@ -793,7 +793,26 @@ def dashboard(principal: Member, db: Db) -> dict[str, Any]:
     )
     # Indicadores comerciales: ``None`` = el módulo todavía no existe (no se inventan cifras).
     crm_metrics = crm_service.metrics(db, tid)
+    from orkesta.crm.models import Deal
+    from orkesta.data.models import Contact
+
+    now = datetime.now(UTC)
+    week = db.scalar(
+        select(func.count()).select_from(Contact)
+        .where(Contact.tenant_id == tid, Contact.created_at >= now - timedelta(days=7))
+    )  # fmt: skip
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    won_month = db.execute(
+        select(Deal.currency, func.count(), func.coalesce(func.sum(Deal.value), 0))
+        .where(Deal.tenant_id == tid, Deal.status == "won", Deal.closed_at >= month_start)
+        .group_by(Deal.currency)
+    ).all()  # fmt: skip
     return {
+        "contacts_week": int(week or 0),
+        "won_month": {
+            "count": sum(int(n) for _c, n, _v in won_month),
+            "value": {c: float(v) for c, _n, v in won_month},
+        },
         "team": {"members": members or 0, "pending_invitations": pending or 0},
         "contacts": data_service.contacts_total(db, tid),
         "pipeline": crm_metrics["pipeline"],

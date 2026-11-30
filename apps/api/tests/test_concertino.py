@@ -583,6 +583,14 @@ def test_concertino_prioritizes_the_sellers_opportunities(
     assert r["topic"] == "cuenta" and "2 oportunidades abiertas" in r["summary"], r["summary"]
     items = r["sections"][0]["items"]
     assert items[0].startswith("1. Grande") and "Llamar para cerrar" in items[0]
+    # Tarjetas para la interfaz: monto con separador de miles, etapa y señal con tono
+    card = r["deals"][0]
+    assert card["title"] == "Grande" and card["amount"] == "USD 50.000" and card["rank"] == 1
+    assert card["stage"] == "Propuesta enviada" and card["signal"] == {
+        "label": "Tarea vencida",
+        "tone": "bad",
+    }
+    assert card["id"] == big["id"] and "Llamar para cerrar" in card["advice"]
     assert items[1].startswith("2. Pequeña") and small["id"]
 
 

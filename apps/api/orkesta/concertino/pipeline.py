@@ -45,6 +45,23 @@ def _days(n: int) -> str:
     return "1 día" if n == 1 else f"{n} días"
 
 
+_SAID = (
+    "Vio la propuesta: ",
+    "Aceptó la propuesta: ",
+    "Se está enfriando: ",
+    "No tiene un siguiente paso: ",
+)
+
+
+def _short(advice: str) -> str:
+    """En la tarjeta la señal ya dice «Vio la propuesta»: el consejo va sin repetirlo."""
+    for prefix in _SAID:
+        if advice.startswith(prefix):
+            rest = advice[len(prefix) :]
+            return rest[:1].upper() + rest[1:]
+    return advice
+
+
 def build(session: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> dict[str, Any]:
     mine = list(session.scalars(
         select(Deal).where(Deal.tenant_id == tenant_id, Deal.status == "open",
@@ -111,12 +128,57 @@ def build(session: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> dict[st
             return f"Cierra en {_days(closing)}: confirma quién firma y qué necesita para hacerlo."
         return "No tiene un siguiente paso: agenda una reunión o una tarea con fecha."
 
+    top = rows[:LIMIT]
+    from orkesta.data.models import Contact
+    from orkesta.proposals.models import Proposal
+
+    top_ids = [r[1].id for r in top]
+    proposals: dict[uuid.UUID, uuid.UUID] = {}
+    for prop in session.scalars(
+        select(Proposal).where(Proposal.tenant_id == tenant_id, Proposal.deal_id.in_(top_ids))
+        .order_by(Proposal.created_at.desc())
+    ):  # fmt: skip
+        if prop.deal_id is not None:
+            proposals.setdefault(prop.deal_id, prop.id)
+    contact_ids = [r[1].contact_id for r in top if r[1].contact_id]
+    phones = {c.id: c.phone for c in session.scalars(
+        select(Contact).where(Contact.tenant_id == tenant_id, Contact.id.in_(contact_ids))
+    ) if c.phone} if contact_ids else {}  # fmt: skip
+
+    def signal(h: dict[str, Any], closing: int | None, task: Activity | None) -> dict[str, str]:
+        """La señal más importante de la oportunidad, con su tono (verde, ámbar o rojo)."""
+        reasons = " ".join(h["reasons"])
+        if task is not None and task.due_at is not None and task.due_at < now:
+            return {"label": "Tarea vencida", "tone": "bad"}
+        if "Aceptó la propuesta" in reasons:
+            return {"label": "Aceptó la propuesta", "tone": "ok"}
+        if "Vio la propuesta" in reasons:
+            return {"label": "Vio la propuesta", "tone": "ok"}
+        if closing is not None and closing < 0:
+            return {"label": "Fecha de cierre vencida", "tone": "bad"}
+        if "Sin actividad" in reasons:
+            return {"label": "Se está enfriando", "tone": "warn"}
+        if task is None:
+            return {"label": "Sin siguiente paso", "tone": "warn"}
+        return {"label": "Con tarea pendiente", "tone": "info"}
+
+    cards = []
     items = []
-    for i, (_score, d, stage, h, closing, task) in enumerate(rows[:LIMIT], start=1):
+    for i, (_score, d, stage, h, closing, task) in enumerate(top, start=1):
+        advice = todo(d, h, closing, task)
+        cards.append({
+            "id": str(d.id), "rank": i, "title": d.title,
+            "amount": _money(d.value, d.currency), "stage": stage.name if stage else "",
+            "closes_in": f"Cierra en {_days(closing)}" if closing is not None and 0 <= closing <= 60 else "",
+            "signal": signal(h, closing, task),
+            "advice": _short(advice),
+            "proposal_id": str(proposals[d.id]) if d.id in proposals else None,
+            "phone": phones.get(d.contact_id) if d.contact_id else None,
+        })  # fmt: skip
         facts = [x for x in (stage.name if stage else "", _money(d.value, d.currency),
                              f"cierra en {_days(closing)}" if closing is not None and 0 <= closing <= 30 else "")
                  if x]  # fmt: skip
-        items.append(f"{i}. {d.title} ({' · '.join(facts)}). {todo(d, h, closing, task)}")
+        items.append(f"{i}. {d.title} ({' · '.join(facts)}). {advice}")
     sections = [{"title": "Esta semana, en este orden", "items": items}]
     cold = [f"{d.title}: {'; '.join(h['reasons'][:2]) or 'sin movimiento'}."
             for _s, d, _st, h, _c, _t in rows[LIMIT:] if h["label"] == "fria"][:5]  # fmt: skip
@@ -127,7 +189,7 @@ def build(session: Session, tenant_id: uuid.UUID, user_id: uuid.UUID) -> dict[st
     who = "del equipo (no tienes oportunidades a tu nombre)" if team else "abiertas"
     summary = (f"Tienes {len(mine)} oportunidades {who}"
                + (f" por {_money(Decimal(total), mine[0].currency)}" if total else "")
-               + ". Las ordené por probabilidad de etapa, valor, salud y fecha de cierre; empieza por la primera.")  # fmt: skip
-    return {"summary": summary, "options": [], "tips": [], "sections": sections,
+               + ". Empieza por la primera: las ordené por etapa, valor, salud y fecha de cierre.")  # fmt: skip
+    return {"summary": summary, "options": [], "tips": [], "sections": sections, "deals": cards,
             "next_step": "Ábreme una oportunidad y pregúntame «¿cómo avanzo esta cuenta?» para el detalle.",
             "missing": [], "suggestions": []}  # fmt: skip

@@ -1,3 +1,4 @@
+import { money as moneyOf } from "../lib/format";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDownRight, ArrowUpRight, Download, Minus } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -87,12 +88,7 @@ const BAR = "#2a78d6"; // serie única: un solo tono
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 export const n = (v: number) => new Intl.NumberFormat("es").format(v);
-export const money = (m: Record<string, number>) =>
-  Object.entries(m).length
-    ? Object.entries(m)
-        .map(([cur, v]) => new Intl.NumberFormat("es", { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(v))
-        .join(" · ")
-    : "—";
+export const money = (m: Record<string, number>) => moneyOf(m, "USD", "—");
 export const pct = (v: number | null) => (v === null ? "—" : `${v} %`);
 export const shortDate = (s: string) => new Date(s + "T00:00").toLocaleDateString("es", { day: "numeric", month: "short" });
 

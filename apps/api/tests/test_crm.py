@@ -77,8 +77,11 @@ def test_default_pipeline_and_deal_lifecycle(client: TestClient) -> None:
     second = client.post("/api/crm/deals", json={"title": "Renovación", "contact_id": cid,
                                                  "stage_id": stages["Ganado"]["id"]}).json()  # fmt: skip
     assert second["status"] == "won"
-    summary = client.get("/api/dashboard/summary").json()["kpis"]
+    full = client.get("/api/dashboard/summary").json()
+    summary = full["kpis"]
     assert summary["open_opportunities"] == 0 and summary["conversion_rate"] == 50.0
+    # Contexto de las tarjetas del inicio: contactos nuevos de la semana y ganadas del mes
+    assert full["contacts_week"] >= 1 and full["won_month"]["count"] == 1
 
 
 def test_stage_management_rules(client: TestClient) -> None:
