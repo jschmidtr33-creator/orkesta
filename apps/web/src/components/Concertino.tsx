@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, Copy, Music2, Send, ThumbsDown, X } from "lucide-react";
+import { ArrowRight, Check, Copy, FileText, Music2, Phone, Send, ThumbsDown, X } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Alert, Badge, Button, cx } from "./ui";
 
@@ -37,7 +37,21 @@ type Advice = {
   interview?: Interview | null;
   practice?: { code: string; label: string; line: string; done?: boolean } | null;
   score?: { total: number; average: number; count: number; criteria: { code: string; name: string; points: number; max: number; tip: string }[] } | null;
+  deals?: DealCard[];
+  understood_as?: string;
   actions?: { kind: "campana"; label: string; name: string; steps: { subject: string; body: string; delay_days: number }[] }[];
+};
+type DealCard = {
+  id: string;
+  rank: number;
+  title: string;
+  amount: string;
+  stage: string;
+  closes_in: string;
+  signal: { label: string; tone: "ok" | "warn" | "bad" | "info" };
+  advice: string;
+  proposal_id: string | null;
+  phone: string | null;
 };
 type Info = {
   topics: { code: string; label: string }[];
@@ -75,10 +89,11 @@ export function ConcertinoProvider({ children }: { children: ReactNode }) {
       <button
         type="button"
         onClick={() => setContext({})}
-        className="ork-focus fixed bottom-4 right-4 z-30 flex items-center gap-1.5 rounded-full bg-ork-blue-solid px-3.5 py-2 text-[13px] font-semibold text-white shadow-[var(--shadow-pop)] hover:bg-ork-blue-solid/90 print:hidden"
+        className="ork-focus ork-gradient fixed bottom-4 right-4 z-30 grid size-12 place-items-center rounded-full text-white shadow-[0_10px_28px_rgb(37_99_235/0.35)] transition-transform hover:scale-105 print:hidden"
         aria-label="Abrir Concertino, tu asesor de ventas"
+        title="Concertino"
       >
-        <Music2 className="size-4" aria-hidden /> Concertino
+        <Music2 className="size-5" aria-hidden />
       </button>
       {context && createPortal(<Panel key={JSON.stringify(context)} initial={context} onClose={() => setContext(null)} />, document.body)}
     </Ctx.Provider>
@@ -96,7 +111,9 @@ export function AskConcertino({ children = "Pregúntale a Concertino", size = "s
 }
 
 let counter = 0;
-const CHIP = "ork-focus rounded-full border border-ork-line bg-ork-card px-3 py-1.5 text-[12.5px] font-semibold text-ork-graphite hover:border-ork-blue/40 hover:text-ork-blue";
+/** Sugerencias: en el celular, una fila que se desliza hacia el lado; en pantallas grandes, varias filas. */
+const ROW = "-mx-1 mt-3 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible";
+const CHIP = "ork-focus shrink-0 whitespace-nowrap sm:whitespace-normal rounded-full border border-ork-line bg-ork-card px-3 py-1.5 text-[12.5px] font-semibold text-ork-graphite hover:border-ork-blue/40 hover:text-ork-blue";
 
 function InterviewBar({ step }: { step: Interview }) {
   return (
@@ -143,10 +160,17 @@ function Panel({ initial, onClose }: { initial: AskContext; onClose: () => void 
         },
       }),
   });
+  const input = useRef<HTMLTextAreaElement>(null);
+  // El cuadro empieza en una línea y crece con lo que se escribe (hasta 5 líneas).
+  const grow = (el: HTMLTextAreaElement) => {
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  };
   const send = (question: string, mode?: string, label?: string) => {
     const id = ++counter;
     setTurns((t) => [...t, { id, question: label ?? question }]);
     setText("");
+    if (input.current) input.current.style.height = "";
     ask.mutate(
       { question, mode, answering: mode ? null : pendingKind, practicing: mode ? null : practicing },
       {
@@ -190,7 +214,7 @@ function Panel({ initial, onClose }: { initial: AskContext; onClose: () => void 
       <aside className="absolute inset-y-0 right-0 flex w-full max-w-[480px] flex-col bg-ork-surface shadow-[var(--shadow-pop)]">
         <header className="flex items-start justify-between gap-3 border-b border-ork-line bg-ork-card px-5 py-4">
           <div className="flex items-start gap-3">
-            <span className="mt-0.5 grid size-9 place-items-center rounded-xl bg-ork-blue-solid text-white">
+            <span className="ork-gradient mt-0.5 grid size-9 place-items-center rounded-xl text-white">
               <Music2 className="size-4" aria-hidden />
             </span>
             <div>
@@ -221,7 +245,7 @@ function Panel({ initial, onClose }: { initial: AskContext; onClose: () => void 
             <p className="whitespace-pre-line">{info.data?.welcome ?? "Hola. Soy Concertino, tu asesor de ventas. ¿En qué te ayudo hoy?"}</p>
             {info.data?.interview && turns.length === 0 && <InterviewBar step={info.data.interview} />}
             {turns.length === 0 && !info.data?.interview && (
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className={ROW}>
                 {(info.data?.starters ?? []).map((q) => (
                   <button key={q} type="button" className={CHIP} onClick={() => send(q)}>
                     {q}
@@ -265,23 +289,35 @@ function Panel({ initial, onClose }: { initial: AskContext; onClose: () => void 
         >
           <div className="flex items-end gap-2">
             <textarea
+              ref={input}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                grow(e.target);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   if (text.trim()) send(text.trim());
                 }
               }}
-              rows={2}
+              rows={1}
               maxLength={4000}
-              placeholder={turns.length ? "Escribe tu respuesta o una nueva pregunta…" : "Pregúntame lo que necesites: «¿qué vendo?», «me dijo que es caro»…"}
+              placeholder={turns.length ? "Escribe tu respuesta o pregunta…" : "Pregúntale a Concertino…"}
               aria-label="Tu pregunta para Concertino"
-              className="ork-focus min-h-[44px] flex-1 resize-none rounded-xl border border-ork-line bg-ork-surface px-3 py-2 text-[13.5px] text-ork-ink placeholder:text-ork-mist"
+              className="ork-focus max-h-32 min-h-[44px] flex-1 resize-none rounded-[22px] border border-ork-line bg-ork-surface px-4 py-[11px] text-[14px] leading-[20px] text-ork-ink placeholder:text-ork-mist"
             />
-            <Button type="submit" loading={ask.isPending} disabled={!text.trim()} aria-label="Enviar pregunta" icon={<Send className="size-4" aria-hidden />}>
-              Enviar
-            </Button>
+            <button
+              type="submit"
+              disabled={!text.trim() || ask.isPending}
+              aria-label="Enviar pregunta"
+              className={cx(
+                "ork-focus grid size-11 shrink-0 place-items-center rounded-full text-white transition",
+                text.trim() && !ask.isPending ? "ork-gradient shadow-[0_6px_18px_rgb(37_99_235/0.35)] hover:scale-105" : "bg-ork-mist/30 text-ork-mist",
+              )}
+            >
+              <Send className="size-[18px]" aria-hidden />
+            </button>
           </div>
         </form>
       </aside>
@@ -291,7 +327,7 @@ function Panel({ initial, onClose }: { initial: AskContext; onClose: () => void 
 
 function Avatar() {
   return (
-    <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-ork-blue-solid text-white" aria-hidden>
+    <span className="ork-gradient mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-white" aria-hidden>
       <Music2 className="size-3.5" />
     </span>
   );
@@ -368,8 +404,17 @@ function AdviceCard({ advice, objections, latest, onAsk, onDone }: { advice: Adv
     mutationFn: (objection: string) => api(`/api/concertino/cases/${advice.case_id}`, { method: "POST", json: { objection } }),
     onSuccess: () => setFixed(true),
   });
-  const { typed, done } = useTyping(advice.summary, latest);
-  const showLabel = !QUIET_TOPICS.has(advice.topic) && advice.topic_label;
+  // «Lo entendí como «…»» no va en el texto: se muestra aparte, pequeño, debajo.
+  const summary = advice.understood_as
+    ? advice.summary
+        .replace(`Lo entendí como «${advice.understood_as}». `, "")
+        .replace(`Lo entendí como «${advice.understood_as}».`, "")
+        .replace(/^(Hola|Claro|Perfecto|Listo|Buena pregunta|Con gusto),? [^.]{1,40}\. /, "")
+        .trim()
+    : advice.summary;
+  const { typed, done } = useTyping(summary, latest);
+  const deals = advice.deals ?? [];
+  const showLabel = !QUIET_TOPICS.has(advice.topic) && advice.topic_label && deals.length === 0;
   return (
     <Bubble>
       {(showLabel || advice.objection_label) && (
@@ -378,9 +423,10 @@ function AdviceCard({ advice, objections, latest, onAsk, onDone }: { advice: Adv
           {advice.objection_label && <Badge tone="warn">{advice.objection_label}</Badge>}
         </div>
       )}
-      <p className="whitespace-pre-line" aria-live={latest ? "polite" : undefined}>
+      <p className={cx("whitespace-pre-line", deals.length > 0 && "font-semibold")} aria-live={latest ? "polite" : undefined}>
         {typed}
       </p>
+      {advice.understood_as && <p className="mt-1 text-[12px] text-ork-mist">Entendí: «{advice.understood_as}»</p>}
       {advice.interview && latest && <InterviewBar step={advice.interview} />}
       {done && advice.score && <ScoreCard score={advice.score} />}
       {done && (
@@ -405,7 +451,17 @@ function AdviceCard({ advice, objections, latest, onAsk, onDone }: { advice: Adv
           {advice.options.map((o) => (
             <OptionBox key={o.code} option={o} caseId={advice.case_id} />
           ))}
-          {advice.sections.map((s) => (
+          {deals.length > 0 && (
+            <div>
+              <p className="text-[12px] font-bold uppercase tracking-wide text-ork-mist">Esta semana, en este orden</p>
+              <div className="mt-2 space-y-2">
+                {deals.map((d) => (
+                  <DealCardView key={d.id} deal={d} onOpen={onDone} />
+                ))}
+              </div>
+            </div>
+          )}
+          {advice.sections.filter((s) => !(deals.length > 0 && s.title === "Esta semana, en este orden")).map((s) => (
             <div key={s.title}>
               <p className="text-[12px] font-bold uppercase tracking-wide text-ork-mist">{s.title}</p>
               <ul className="mt-1 list-disc space-y-1 pl-5 text-[13.5px] text-ork-graphite">
@@ -440,7 +496,7 @@ function AdviceCard({ advice, objections, latest, onAsk, onDone }: { advice: Adv
           ))}
           {advice.sources.length > 0 && <p className="text-[11.5px] text-ork-mist">Basado en: {advice.sources.join(" · ")}</p>}
           {latest && (advice.suggestions?.length ?? 0) > 0 && (
-            <div className="flex flex-wrap gap-2 border-t border-ork-line pt-3">
+            <div className={cx(ROW, "mt-0 border-t border-ork-line pt-3")}>
               {advice.suggestions!.map((q) => (
                 <button key={q} type="button" className={CHIP} onClick={() => onAsk(q)}>
                   {q}
@@ -451,6 +507,53 @@ function AdviceCard({ advice, objections, latest, onAsk, onDone }: { advice: Adv
         </div>
       )}
     </Bubble>
+  );
+}
+
+const SIGNAL_TONE: Record<DealCard["signal"]["tone"], string> = {
+  ok: "text-ok",
+  warn: "text-warn",
+  bad: "text-bad",
+  info: "text-ork-blue",
+};
+
+/** Una oportunidad como tarjeta: prioridad, monto, etapa, señal, qué hacer y botones. */
+function DealCardView({ deal, onOpen }: { deal: DealCard; onOpen: () => void }) {
+  const first = deal.rank === 1;
+  const action = "ork-focus inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-semibold";
+  return (
+    <div className={cx("rounded-xl border bg-ork-surface/60 px-3.5 py-3", first ? "border-ork-violet/40" : "border-ork-line")}>
+      <div className="flex items-center gap-2.5">
+        <span className={cx("grid size-6 shrink-0 place-items-center rounded-lg text-[12px] font-extrabold text-white", first ? "ork-gradient" : "bg-ork-mist/50")}>{deal.rank}</span>
+        <Link to={`/crm?oportunidad=${deal.id}`} onClick={onOpen} className="min-w-0 flex-1 truncate text-[14px] font-bold text-ork-ink hover:underline">
+          {deal.title}
+        </Link>
+        {deal.amount && <span className="shrink-0 text-[14px] font-extrabold text-ork-ink">{deal.amount}</span>}
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[34px] text-[12px] text-ork-mist">
+        {deal.stage && <span className="rounded-full bg-ork-violet/15 px-2 py-0.5 font-semibold text-ork-violet">{deal.stage}</span>}
+        {deal.closes_in && <span>{deal.closes_in}</span>}
+        <span className={cx("font-semibold", SIGNAL_TONE[deal.signal.tone])}>● {deal.signal.label}</span>
+      </div>
+      <p className="mt-1.5 pl-[34px] text-[13px] leading-snug text-ork-graphite">{deal.advice}</p>
+      {first && (
+        <div className="mt-2.5 flex flex-wrap gap-1.5 pl-[34px]">
+          {deal.phone && (
+            <a href={`tel:${deal.phone.replace(/[^\d+]/g, "")}`} className={cx(action, "ork-gradient text-white")}>
+              <Phone className="size-3.5" aria-hidden /> Llamar
+            </a>
+          )}
+          <Link to={`/crm?oportunidad=${deal.id}`} onClick={onOpen} className={cx(action, deal.phone ? "border border-ork-line text-ork-ink hover:bg-ork-ink/5" : "ork-gradient text-white")}>
+            Abrir oportunidad <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
+          {deal.proposal_id && (
+            <Link to={`/propuestas/${deal.proposal_id}`} onClick={onOpen} className={cx(action, "border border-ork-line text-ork-ink hover:bg-ork-ink/5")}>
+              <FileText className="size-3.5" aria-hidden /> Ver propuesta
+            </Link>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

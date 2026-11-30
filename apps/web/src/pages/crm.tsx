@@ -27,6 +27,7 @@ import { Alert, Avatar, Badge, Button, Card, CardHeader, cx, Modal, PageHeader, 
 import { AskConcertino } from "../components/Concertino";
 import { ReassignButton } from "../components/Reassign";
 import { api } from "../lib/api";
+import { money } from "../lib/format";
 import { useSession } from "../lib/session";
 import { formatWhen } from "./dashboard";
 import { NewProposalModal } from "./proposals";
@@ -230,13 +231,7 @@ function ForecastView({ stages, deals, onOpen }: { stages: Stage[]; deals: Deal[
   );
 }
 
-export function money(values: Record<string, number> | number, currency = "USD"): string {
-  const entries = typeof values === "number" ? [[currency, values] as const] : Object.entries(values);
-  if (!entries.length) return "0";
-  return entries
-    .map(([cur, v]) => new Intl.NumberFormat("es", { style: "currency", currency: cur, maximumFractionDigits: 0 }).format(v))
-    .join(" · ");
-}
+export { money };
 
 export function useStages() {
   return useQuery({ queryKey: ["crm-stages"], queryFn: () => api<{ stages: Stage[]; currencies: string[] }>("/api/crm/stages") });
