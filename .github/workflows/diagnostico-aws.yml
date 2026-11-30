@@ -31,27 +31,18 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          echo "==> Versión de la base: $(q "SELECT version_num FROM orkesta.alembic_version" 2>&1; q "SELECT version_num FROM public.alembic_version" 2>&1)"
-          echo "==> Bloqueados con texto de retraso (todas las campañas): $(q "SELECT count(*) FROM orkesta.campaign_recipients WHERE status='blocked' AND lower(coalesce(error,'')) LIKE '%(delay)%'")"
-          echo "==> Registro del último despliegue"
-          docker compose logs --since 40m app 2>/dev/null | grep -iE "release|alembic|migra|Running upgrade" | tail -8 | cut -c1-200
-          C="(SELECT id FROM orkesta.campaigns WHERE name ILIKE '%Club Elite%' AND name ILIKE '%Retail%')"
-          echo "==> Campañas que coinciden: $(q "SELECT count(*) FROM orkesta.campaigns WHERE id IN $C")"
-          echo "==> Estado de destinatarios: estado | paso | próximo envío programado | n"
-          q "SELECT status, step, (next_send_at IS NOT NULL), count(*) FROM orkesta.campaign_recipients WHERE campaign_id IN $C GROUP BY 1,2,3 ORDER BY 4 DESC;"
-          echo "==> ¿Algún bloqueado o rebotado recibió un correo DESPUÉS de bloquearse/rebotar?"
-          q "SELECT count(DISTINCT r.id) FROM orkesta.campaign_recipients r JOIN orkesta.campaign_messages m ON m.recipient_id=r.id
-             WHERE r.campaign_id IN $C AND r.status IN ('bounced','blocked') AND r.checked_at IS NOT NULL AND m.sent_at > r.checked_at + interval '5 minutes';"
-          echo "==> Motivos de bloqueo: motivo | n"
-          q "SELECT left(regexp_replace(coalesce(error,'-'),'[^ ]+@[^ ]+','<correo>','g'),140), count(*) FROM orkesta.campaign_recipients
-             WHERE campaign_id IN $C AND status='blocked' GROUP BY 1 ORDER BY 2 DESC LIMIT 8;"
-          echo "==> Bloqueados por correo gratuito vs corporativo: tipo | n"
-          q "SELECT CASE WHEN split_part(email,'@',2) IN ('gmail.com','hotmail.com','outlook.com','yahoo.com','live.com','icloud.com') THEN 'gratuito' ELSE 'corporativo' END, count(*)
-             FROM orkesta.campaign_recipients WHERE campaign_id IN $C AND status='blocked' GROUP BY 1;"
-          echo "==> Bloqueados por empresa: empresas distintas | bloqueados | máx. en una sola empresa"
-          q "SELECT count(DISTINCT split_part(email,'@',2)), count(*), max(n) FROM (SELECT email, count(*) OVER (PARTITION BY split_part(email,'@',2)) n FROM orkesta.campaign_recipients WHERE campaign_id IN $C AND status='blocked') x;"
-          echo "==> Bloqueados que también están en OTRAS campañas activas, pendientes de envío"
-          q "SELECT count(DISTINCT r2.id) FROM orkesta.campaign_recipients r JOIN orkesta.campaign_recipients r2 ON r2.email=r.email AND r2.campaign_id<>r.campaign_id
-             JOIN orkesta.campaigns c2 ON c2.id=r2.campaign_id
-             WHERE r.campaign_id IN $C AND r.status='blocked' AND c2.status='active' AND r2.status IN ('pending','active');"
+          echo "==> Puerto 25 hacia servidores de correo (verificación propia)"
+          for h in gmail-smtp-in.l.google.com mx1.hotmail.com; do timeout 6 bash -c "</dev/tcp/$h/25" 2>/dev/null && echo "$h abierto" || echo "$h BLOQUEADO"; done
+          echo "==> Contactos por estado del correo (todas las empresas): estado | n"
+          q "SELECT email_status, count(*) FROM orkesta.contacts WHERE email IS NOT NULL AND email<>'' GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Destinatarios PENDIENTES del primer correo en campañas activas, por estado del correo: estado | n"
+          q "SELECT ct.email_status, count(*) FROM orkesta.campaign_recipients r JOIN orkesta.campaigns c ON c.id=r.campaign_id JOIN orkesta.contacts ct ON ct.id=r.contact_id
+             WHERE c.status='active' AND r.status IN ('pending','active') AND r.step=0 GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Rebotes de 30 días según cómo se validó antes (motivo guardado en el destinatario no existe: aproximamos por la fuente)"
+          q "SELECT coalesce(ct.source,'-'), count(*) FILTER (WHERE r.sent_count>0), count(*) FILTER (WHERE r.status='bounced')
+             FROM orkesta.campaign_recipients r JOIN orkesta.contacts ct ON ct.id=r.contact_id JOIN orkesta.campaigns c ON c.id=r.campaign_id
+             WHERE c.created_at > now()-interval '30 days' GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Verificaciones de 30 días: totales sumados"
+          q "SELECT sum((totals->>'valido')::int), sum((totals->>'invalido')::int), sum((totals->>'desconocido')::int), sum((totals->>'catch_all')::int), sum(coalesce((totals->>'smtp_blocked')::int,0)), sum(coalesce((totals->>'paid_checks')::int,0)) FROM orkesta.validation_runs WHERE created_at > now()-interval '30 days';"
+          echo "==> MillionVerifier configurado: $(grep -c '^MILLIONVERIFIER' .env)"
           REMOTE
