@@ -230,7 +230,10 @@ def _known(
     for t in targets:
         safe, why = (False, "")
         if t.email:
-            safe, why = trust.check(t.email, t.first_name, t.last_name, t.domain)
+            # Solo la dirección exacta probada se da por válida sin verificar; un correo deducido
+            # del formato del dominio se verifica como cualquier otro.
+            safe, why = trust.check(t.email, t.first_name, t.last_name, t.domain,
+                                    allow_pattern=False)  # fmt: skip
         if safe:
             known.append((t, why))
         else:

@@ -238,20 +238,30 @@ def test_invalid_without_a_working_format_is_not_retried(
 def test_known_emails_are_valid_without_spending_checks(
     client: TestClient, session_factory: sessionmaker[Session], fake_network: FakeProber
 ) -> None:
-    """Si ORKESTA ya confirmó el formato del dominio, el correo queda válido sin consultar al
-    verificador (aunque el verificador no esté disponible)."""
-    from orkesta.research.models import PatternStat
+    """Si ORKESTA ya comprobó ESA dirección (respondió, la verificó o llegó sin rebotar), queda
+    válida sin consultar al verificador. Un correo solo deducido del formato del dominio no:
+    se verifica como cualquier otro (en empresas grandes rebotaban)."""
+    from orkesta.research.memory import feedback
+    from orkesta.research.models import PatternStat, PersonIndex
 
     register(client, "ana@lacteos.co")
     with session_factory() as session:
         session.add(PatternStat(domain="bloqueado.co", pattern="first.last", verified=3))
+        session.add(PersonIndex(key="laura-gomez-bq", full_name="Laura Gómez",
+                                email="laura.gomez@bloqueado.co", email_status="estimado",
+                                country="CO", company="Bloqueado", company_key="bloqueado"))  # fmt: skip
+        session.flush()
+        feedback(session, "laura.gomez@bloqueado.co", "first.last", "verified")
         session.commit()
     cid = _contact(client, first_name="Laura", last_name="Gómez",
                    email="laura.gomez@bloqueado.co")  # fmt: skip
+    # Sigue el formato confirmado, pero su dirección nunca se comprobó.
+    guess = _contact(client, first_name="Marta", last_name="Díaz", email="marta.diaz@bloqueado.co")
     other = _contact(client, first_name="Pedro", last_name="Ruiz", email="pruiz@bloqueado.co")
     run = _validate(client, session_factory)
     assert run["totals"]["conocidos"] == 1 and run["totals"]["valido"] == 1
     assert client.get(f"/api/contacts/{cid}").json()["email_status"] == "valido"
-    # El otro no coincide con lo conocido y el verificador no responde: «Sin confirmar».
+    # Los demás: el verificador no responde, quedan «Sin confirmar».
+    assert client.get(f"/api/contacts/{guess}").json()["email_status"] == "desconocido"
     assert client.get(f"/api/contacts/{other}").json()["email_status"] == "desconocido"
     assert fake_network.sessions == 0

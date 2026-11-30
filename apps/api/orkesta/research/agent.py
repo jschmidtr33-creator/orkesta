@@ -408,8 +408,12 @@ class Run:
         prospect.safe = safe
         provenance = dict(data.get("provenance") or {})
         if safe:
-            data["email_status"] = "verificado"
-            provenance["email"] = {"label": why, "url": "", "confidence": 95}
+            from orkesta.research.trust import by_pattern
+
+            # Deducido del formato del dominio: se muestra, pero no como verificado.
+            pattern = by_pattern(why)
+            data["email_status"] = "formato" if pattern else "verificado"
+            provenance["email"] = {"label": why, "url": "", "confidence": 75 if pattern else 95}
         elif prospect.email:
             data["email"], data["email_status"] = "", "por_buscar"
             provenance.pop("email", None)

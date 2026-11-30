@@ -4,6 +4,7 @@ import {
   BookmarkCheck,
   Building2,
   Check,
+  CheckCircle2,
   ChevronDown,
   Copy,
   Download,
@@ -88,7 +89,7 @@ type PersonData = {
   company: string;
   domain: string;
   email: string;
-  email_status: "" | "publicado" | "estimado" | "verificado" | "por_buscar";
+  email_status: "" | "publicado" | "estimado" | "verificado" | "formato" | "por_buscar";
   phone: string;
   linkedin: string;
   city: string;
@@ -809,6 +810,18 @@ function EmailCell({ data, confidence, why }: { data: PersonData; confidence?: n
     return <span className="text-[12.5px] text-ork-mist">{data.domain ? "El dominio no recibe correo" : "Sin sitio web identificado"}</span>;
   }
   const c = confidence ?? 0;
+  if (data.email_status === "formato")
+    return (
+      <div className="min-w-0">
+        <p className="truncate text-[13px] text-ork-ink">{data.email}</p>
+        <Tip
+          label={`${why ? `${why}. ` : ""}Deducido del formato de correo de su empresa: esta dirección no se comprobó. En campañas se envía con cuidado (al final y con tope diario).`}
+          className="max-w-full"
+        >
+          <Badge tone="violet">Formato del dominio</Badge>
+        </Tip>
+      </div>
+    );
   const verified = data.email_status === "verificado";
   const label = verified
     ? "Verificado"
@@ -923,7 +936,7 @@ function RunHeader({
             {run.status === "completed" &&
               (run.filters.mode === "accounts"
                 ? ` · ${t.companies ?? 0} cuentas · ${t.with_domain ?? 0} con sitio web`
-                : ` · ${t.people ?? 0} posibles clientes · ${t.companies ?? 0} cuentas · ${t.with_email ?? 0} con correo verificado`)}
+                : ` · ${t.people ?? 0} posibles clientes · ${t.companies ?? 0} cuentas · ${t.with_email ?? 0} con correo`)}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1030,6 +1043,7 @@ function PeopleTable({ run, onChanged }: { run: RunDetail; onChanged: () => void
   const [sort, setSort] = useState<SortKey | "">("");
   const [fit, setFit] = useState<string[]>([]);
   const [withEmail, setWithEmail] = useState(false);
+  const [onlyVerified, setOnlyVerified] = useState(false);
   const [page, setPage] = useState(1);
   const size = 25; // 25 por página, sin tope total de resultados
   const [listId, setListId] = useState("");
@@ -1047,14 +1061,16 @@ function PeopleTable({ run, onChanged }: { run: RunDetail; onChanged: () => void
     let out = run.people.filter((p) => {
       if (fit.length && !fit.includes(fitLevel(p.score))) return false;
       if (withEmail && !p.data.email) return false;
+      if (onlyVerified && !(p.data.email && p.data.email_status !== "formato")) return false;
       if (!words.length) return true;
       const hay = fold([p.data.full_name, p.data.title, p.data.company, p.data.location, p.data.email].join(" "));
       return words.every((w) => hay.includes(w));
     });
     if (sort) out = [...out].sort((a, b) => String(a.data[sort] ?? "").localeCompare(String(b.data[sort] ?? ""), "es"));
     return out;
-  }, [run.people, query, sort, fit, withEmail]);
+  }, [run.people, query, sort, fit, withEmail, onlyVerified]);
   const emailCount = useMemo(() => run.people.filter((p) => p.data.email).length, [run.people]);
+  const verifiedCount = useMemo(() => run.people.filter((p) => p.data.email && p.data.email_status !== "formato").length, [run.people]);
   const fitCounts = useMemo(() => {
     const c: Record<string, number> = { alto: 0, medio: 0, bajo: 0 };
     run.people.forEach((p) => (c[fitLevel(p.score)] += 1));
@@ -1242,6 +1258,22 @@ function PeopleTable({ run, onChanged }: { run: RunDetail; onChanged: () => void
           >
             <Mail className="size-3.5" aria-hidden /> Con correo ({emailCount})
           </button>
+          <Tip label="Solo direcciones comprobadas: respondieron, las verificó ORKESTA o ya llegaron sin rebotar. Deja fuera las deducidas del formato de la empresa.">
+            <button
+              type="button"
+              aria-pressed={onlyVerified}
+              onClick={() => {
+                setOnlyVerified(!onlyVerified);
+                setPage(1);
+              }}
+              className={cx(
+                "ork-focus inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-[12.5px] font-semibold",
+                onlyVerified ? "border-ok bg-ok text-white" : "border-ork-line bg-ork-card text-ork-graphite hover:border-ok/50",
+              )}
+            >
+              <CheckCircle2 className="size-3.5" aria-hidden /> Solo verificados ({verifiedCount})
+            </button>
+          </Tip>
           <select aria-label="Ordenar" value={sort} onChange={(e) => setSort(e.target.value as SortKey | "")} className="ork-focus h-8 rounded-xl border border-ork-line bg-ork-card px-2 text-[13px]">
             <option value="">Más relevantes</option>
             <option value="full_name">Nombre</option>
