@@ -31,24 +31,15 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          U="(SELECT id FROM orkesta.users WHERE full_name ILIKE '%holst%')"
-          MB="(SELECT id FROM orkesta.mailboxes WHERE user_id IN $U)"
-          echo "==> Buzones: id8 | estado | límite | calentamiento | ajuste | próximo envío (Bogotá) | ahora"
-          q "SELECT left(id::text,8), status, daily_limit, warmup, smart_volume, to_char(next_send_after AT TIME ZONE 'America/Bogota','MM-DD HH24:MI'), to_char(now() AT TIME ZONE 'America/Bogota','MM-DD HH24:MI') FROM orkesta.mailboxes WHERE id IN $MB;"
-          echo "==> Envíos por día (Bogotá), últimos 4 días: día | enviados | rebotes | bloqueos"
-          q "SELECT to_char(m.sent_at AT TIME ZONE 'America/Bogota','MM-DD'), count(DISTINCT m.recipient_id), count(DISTINCT m.recipient_id) FILTER (WHERE r.status='bounced'), count(DISTINCT m.recipient_id) FILTER (WHERE r.status='blocked')
-             FROM orkesta.campaign_messages m JOIN orkesta.campaign_recipients r ON r.id=m.recipient_id WHERE m.mailbox_id IN $MB AND m.sent_at > now()-interval '4 days' GROUP BY 1 ORDER BY 1;"
-          echo "==> Campañas: id8 | estado | contactados | rebotes | bloqueos | pendientes 1er correo | de ellos: válido / sin confirmar / sin validar / estimado | seguimientos pendientes"
-          q "SELECT left(c.id::text,8), c.status, count(*) FILTER (WHERE r.sent_count>0), count(*) FILTER (WHERE r.status='bounced'), count(*) FILTER (WHERE r.status='blocked'),
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0),
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='valido')||' / '||
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='desconocido')||' / '||
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='sin_validar')||' / '||
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='estimado'),
-                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step>0)
-             FROM orkesta.campaigns c JOIN orkesta.campaign_recipients r ON r.campaign_id=c.id LEFT JOIN orkesta.contacts ct ON ct.id=r.contact_id
-             WHERE c.mailbox_id IN $MB AND c.status IN ('active','paused') GROUP BY c.id ORDER BY 3 DESC;"
-          echo "==> Origen de los contactos de sus campañas: fuente | n | rebotes"
-          q "SELECT coalesce(ct.source,'-'), count(*), count(*) FILTER (WHERE r.status='bounced') FROM orkesta.campaigns c JOIN orkesta.campaign_recipients r ON r.campaign_id=c.id LEFT JOIN orkesta.contacts ct ON ct.id=r.contact_id
-             WHERE c.mailbox_id IN $MB AND c.status IN ('active','paused') GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Contactos (todas las empresas): total | con correo | verificado válido | % válido"
+          q "SELECT count(*), count(*) FILTER (WHERE coalesce(email,'')<>''), count(*) FILTER (WHERE email_status='valido'),
+                round(100.0*count(*) FILTER (WHERE email_status='valido')/nullif(count(*) FILTER (WHERE coalesce(email,'')<>''),0),1) FROM orkesta.contacts;"
+          echo "==> Contactos por estado del correo: estado | n"
+          q "SELECT email_status, count(*) FROM orkesta.contacts WHERE coalesce(email,'')<>'' GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Por empresa (sin nombres): empresa# | con correo | válidos"
+          q "SELECT row_number() OVER (ORDER BY count(*) DESC), count(*), count(*) FILTER (WHERE email_status='valido') FROM orkesta.contacts WHERE coalesce(email,'')<>'' GROUP BY tenant_id ORDER BY 2 DESC LIMIT 8;"
+          echo "==> Índice propio de personas de ORKESTA: personas | con correo | verificado"
+          q "SELECT count(*), count(*) FILTER (WHERE coalesce(email,'')<>''), count(*) FILTER (WHERE email_status='verificado') FROM orkesta.people_index;"
+          echo "==> Índice por estado del correo: estado | n"
+          q "SELECT coalesce(email_status,'-'), count(*) FROM orkesta.people_index GROUP BY 1 ORDER BY 2 DESC;"
           REMOTE
