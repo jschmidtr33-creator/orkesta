@@ -31,18 +31,24 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          echo "==> Puerto 25 hacia servidores de correo (verificación propia)"
-          for h in gmail-smtp-in.l.google.com mx1.hotmail.com; do timeout 6 bash -c "</dev/tcp/$h/25" 2>/dev/null && echo "$h abierto" || echo "$h BLOQUEADO"; done
-          echo "==> Contactos por estado del correo (todas las empresas): estado | n"
-          q "SELECT email_status, count(*) FROM orkesta.contacts WHERE email IS NOT NULL AND email<>'' GROUP BY 1 ORDER BY 2 DESC;"
-          echo "==> Destinatarios PENDIENTES del primer correo en campañas activas, por estado del correo: estado | n"
-          q "SELECT ct.email_status, count(*) FROM orkesta.campaign_recipients r JOIN orkesta.campaigns c ON c.id=r.campaign_id JOIN orkesta.contacts ct ON ct.id=r.contact_id
-             WHERE c.status='active' AND r.status IN ('pending','active') AND r.step=0 GROUP BY 1 ORDER BY 2 DESC;"
-          echo "==> Rebotes de 30 días según cómo se validó antes (motivo guardado en el destinatario no existe: aproximamos por la fuente)"
-          q "SELECT coalesce(ct.source,'-'), count(*) FILTER (WHERE r.sent_count>0), count(*) FILTER (WHERE r.status='bounced')
-             FROM orkesta.campaign_recipients r JOIN orkesta.contacts ct ON ct.id=r.contact_id JOIN orkesta.campaigns c ON c.id=r.campaign_id
-             WHERE c.created_at > now()-interval '30 days' GROUP BY 1 ORDER BY 2 DESC;"
-          echo "==> Verificaciones de 30 días: totales sumados"
-          q "SELECT sum((totals->>'valido')::int), sum((totals->>'invalido')::int), sum((totals->>'desconocido')::int), sum((totals->>'catch_all')::int), sum(coalesce((totals->>'smtp_blocked')::int,0)), sum(coalesce((totals->>'paid_checks')::int,0)) FROM orkesta.validation_runs WHERE created_at > now()-interval '30 days';"
-          echo "==> MillionVerifier configurado: $(grep -c '^MILLIONVERIFIER' .env)"
+          U="(SELECT id FROM orkesta.users WHERE full_name ILIKE '%holst%')"
+          MB="(SELECT id FROM orkesta.mailboxes WHERE user_id IN $U)"
+          echo "==> Buzones: id8 | estado | límite | calentamiento | ajuste | próximo envío (Bogotá) | ahora"
+          q "SELECT left(id::text,8), status, daily_limit, warmup, smart_volume, to_char(next_send_after AT TIME ZONE 'America/Bogota','MM-DD HH24:MI'), to_char(now() AT TIME ZONE 'America/Bogota','MM-DD HH24:MI') FROM orkesta.mailboxes WHERE id IN $MB;"
+          echo "==> Envíos por día (Bogotá), últimos 4 días: día | enviados | rebotes | bloqueos"
+          q "SELECT to_char(m.sent_at AT TIME ZONE 'America/Bogota','MM-DD'), count(DISTINCT m.recipient_id), count(DISTINCT m.recipient_id) FILTER (WHERE r.status='bounced'), count(DISTINCT m.recipient_id) FILTER (WHERE r.status='blocked')
+             FROM orkesta.campaign_messages m JOIN orkesta.campaign_recipients r ON r.id=m.recipient_id WHERE m.mailbox_id IN $MB AND m.sent_at > now()-interval '4 days' GROUP BY 1 ORDER BY 1;"
+          echo "==> Campañas: id8 | estado | contactados | rebotes | bloqueos | pendientes 1er correo | de ellos: válido / sin confirmar / sin validar / estimado | seguimientos pendientes"
+          q "SELECT left(c.id::text,8), c.status, count(*) FILTER (WHERE r.sent_count>0), count(*) FILTER (WHERE r.status='bounced'), count(*) FILTER (WHERE r.status='blocked'),
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0),
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='valido')||' / '||
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='desconocido')||' / '||
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='sin_validar')||' / '||
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step=0 AND ct.email_status='estimado'),
+                count(*) FILTER (WHERE r.status IN ('pending','active') AND r.step>0)
+             FROM orkesta.campaigns c JOIN orkesta.campaign_recipients r ON r.campaign_id=c.id LEFT JOIN orkesta.contacts ct ON ct.id=r.contact_id
+             WHERE c.mailbox_id IN $MB AND c.status IN ('active','paused') GROUP BY c.id ORDER BY 3 DESC;"
+          echo "==> Origen de los contactos de sus campañas: fuente | n | rebotes"
+          q "SELECT coalesce(ct.source,'-'), count(*), count(*) FILTER (WHERE r.status='bounced') FROM orkesta.campaigns c JOIN orkesta.campaign_recipients r ON r.campaign_id=c.id LEFT JOIN orkesta.contacts ct ON ct.id=r.contact_id
+             WHERE c.mailbox_id IN $MB AND c.status IN ('active','paused') GROUP BY 1 ORDER BY 2 DESC;"
           REMOTE
