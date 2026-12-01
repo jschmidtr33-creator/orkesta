@@ -31,15 +31,10 @@ jobs:
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          echo "==> Contactos (todas las empresas): total | con correo | verificado válido | % válido"
-          q "SELECT count(*), count(*) FILTER (WHERE coalesce(email,'')<>''), count(*) FILTER (WHERE email_status='valido'),
-                round(100.0*count(*) FILTER (WHERE email_status='valido')/nullif(count(*) FILTER (WHERE coalesce(email,'')<>''),0),1) FROM orkesta.contacts;"
-          echo "==> Contactos por estado del correo: estado | n"
-          q "SELECT email_status, count(*) FROM orkesta.contacts WHERE coalesce(email,'')<>'' GROUP BY 1 ORDER BY 2 DESC;"
-          echo "==> Por empresa (sin nombres): empresa# | con correo | válidos"
-          q "SELECT row_number() OVER (ORDER BY count(*) DESC), count(*), count(*) FILTER (WHERE email_status='valido') FROM orkesta.contacts WHERE coalesce(email,'')<>'' GROUP BY tenant_id ORDER BY 2 DESC LIMIT 8;"
-          echo "==> Índice propio de personas de ORKESTA: personas | con correo | verificado"
-          q "SELECT count(*), count(*) FILTER (WHERE coalesce(email,'')<>''), count(*) FILTER (WHERE email_status='verificado') FROM orkesta.people_index;"
-          echo "==> Índice por estado del correo: estado | n"
-          q "SELECT coalesce(email_status,'-'), count(*) FROM orkesta.people_index GROUP BY 1 ORDER BY 2 DESC;"
+          echo "==> Claves de buscadores en el servidor: serper=$(grep -c '^SERPER_API_KEY=.\+' .env) brave_env=$(grep -c '^BRAVE' .env)"
+          echo "==> Brave guardado en la app: $(q "SELECT count(*) FROM orkesta.platform_settings WHERE key ILIKE '%brave%' OR key ILIKE '%search%'")"
+          echo "==> Búsquedas web en caché, últimos 30 días: proveedor | n"
+          q "SELECT split_part(url,'://',1), count(*) FROM orkesta.web_cache WHERE fetched_at > now()-interval '30 days' AND (url LIKE 'serper%' OR url LIKE 'brave%' OR url LIKE '%google.serper%') GROUP BY 1;"
+          echo "==> Búsquedas de Prospección (30 días): corridas | personas encontradas | con correo"
+          q "SELECT count(*), sum(coalesce((totals->>'people')::int,0)), sum(coalesce((totals->>'with_email')::int,0)) FROM orkesta.research_runs WHERE created_at > now()-interval '30 days';"
           REMOTE
