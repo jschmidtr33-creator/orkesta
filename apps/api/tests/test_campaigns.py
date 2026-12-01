@@ -17,7 +17,7 @@ import jwt
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from orkesta.campaigns import service as svc
@@ -584,6 +584,69 @@ def test_bounces_pause_campaign_and_rest_the_mailbox(
         assert mb.next_send_after is not None and mb.next_send_after > svc.now() + timedelta(
             hours=1
         )
+
+
+def test_with_a_verifier_only_checked_addresses_get_the_first_email(
+    client: TestClient, session_factory: sessionmaker[Session], database: tuple[str, str]
+) -> None:
+    """Con MillionVerifier conectado: el primer correo solo sale a direcciones comprobadas; las
+    demás se verifican antes; la que no existe o no se pudo verificar no se envía."""
+    from datetime import UTC, datetime
+
+    from orkesta.campaigns.models import Campaign, Mailbox, Recipient
+    from orkesta.core.db import set_context
+    from orkesta.data.models import Contact
+    from orkesta.validation.api_verifier import save_key
+    from orkesta.validation.models import ValidationRun
+
+    register(client, "ana@lacteos.co")
+    cid = client.post("/api/campaigns", json={"name": "Solo comprobados"}).json()["id"]
+    with psycopg.connect(database[0], autocommit=True) as conn:
+        tid = conn.execute("SELECT tenant_id FROM orkesta.campaigns").fetchone()[0]
+    with session_factory.begin() as s:
+        set_context(s, tenant_id=tid)
+        save_key(s, "clave-de-prueba")
+        c = s.get(Campaign, uuid.UUID(cid))
+        assert c is not None
+        c.status = "active"
+        mb = Mailbox(tenant_id=tid, email="ana@lacteos.co", refresh_token="x", daily_limit=100)
+        s.add(mb)
+        s.flush()
+        made = {}
+        for name, status in (("ok", "valido"), ("duda", "desconocido"), ("nunca", "sin_validar")):
+            contact = Contact(tenant_id=tid, dedup_key=name, first_name=name, last_name="B",
+                              full_name=f"{name} B", email=f"{name}@x.co", status="nuevo",
+                              email_status=status, source="manual", search_text="")  # fmt: skip
+            s.add(contact)
+            s.flush()
+            r = Recipient(tenant_id=tid, campaign_id=c.id, contact_id=contact.id,
+                          email=contact.email, next_send_at=svc.now())  # fmt: skip
+            s.add(r)
+            s.flush()
+            made[name] = (contact, r)
+        assert svc.verifier_ready(s)
+        # Solo el comprobado puede recibir el primer correo.
+        nxt = svc._next_recipient(s, c, mb, svc._tz("America/Bogota"))
+        assert nxt is not None and nxt.id == made["ok"][1].id
+        made["ok"][1].status = "completed"
+        s.flush()
+        assert svc._next_recipient(s, c, mb, svc._tz("America/Bogota")) is None
+        # Los no comprobados se mandan a verificar una sola vez.
+        svc._preverify(s, c)
+        run = s.scalars(select(ValidationRun)).one()
+        assert sorted(run.scope["ids"]) == sorted(str(made[k][0].id) for k in ("duda", "nunca"))
+        # Resultado: «duda» no existe, «nunca» quedó sin poder verificarse.
+        run.status = "completed"
+        later = datetime.now(UTC)
+        made["duda"][0].email_status, made["duda"][0].email_checked_at = "invalido", later
+        made["nunca"][0].email_status, made["nunca"][0].email_checked_at = "desconocido", later
+        s.flush()
+        svc._preverify(s, c)
+        assert made["duda"][1].status == "failed" and "no existe" in (made["duda"][1].error or "")
+        assert made["nunca"][1].status == "failed" and "No se pudo verificar" in (
+            made["nunca"][1].error or ""
+        )
+        assert s.scalar(select(func.count()).select_from(ValidationRun)) == 1
 
 
 def test_delete_draft_and_sent_campaigns(

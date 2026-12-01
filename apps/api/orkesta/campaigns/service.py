@@ -27,6 +27,7 @@ from orkesta.campaigns.models import (
     Suppression,
     TrackingToken,
 )
+from orkesta.core.config import get_settings
 from orkesta.core.db import set_context
 from orkesta.crm.models import Deal
 from orkesta.crm.service import log as crm_log
@@ -959,6 +960,75 @@ def _full_domains(session: Session, campaign: Campaign, mailbox: Mailbox, tz: Zo
     return {d for d, n in _domain_counts(session, campaign, mailbox, tz).items() if n >= cap}
 
 
+# Correos que salen «de prueba» (al final y con tope diario): no se pudo confirmar a la persona.
+UNSURE = ("estimado", "catch_all", "riesgoso")
+# Con verificador: estados a los que puede salir el primer correo.
+SENDABLE = ("valido", "catch_all", "riesgoso")
+PREVERIFY_BATCH = 500
+
+
+def verifier_ready(session: Session) -> bool:
+    """Hay un verificador de buzones conectado (MillionVerifier o un verificador propio)."""
+    settings = get_settings()
+    if settings.verifier_url and settings.verifier_token:
+        return True
+    from orkesta.validation.api_verifier import configured_key
+
+    try:
+        return bool(configured_key(session))
+    except Exception:
+        logger.exception("verifier_ready")
+        return False
+
+
+def _preverify(session: Session, campaign: Campaign) -> None:
+    """Antes del primer correo, ORKESTA verifica cada dirección no comprobada. La que no
+    existe no se envía; la que no se pudo verificar, tampoco (para cuidar el dominio)."""
+    if not verifier_ready(session):
+        return
+    from orkesta.validation.models import ValidationRun
+
+    pending = (Recipient.campaign_id == campaign.id, Recipient.status.in_(("pending", "active")),
+               Recipient.step == 0, Recipient.sent_count == 0)  # fmt: skip
+    rows = session.execute(
+        select(Recipient, Contact.email_status, Contact.email_checked_at)
+        .join(Contact, Contact.id == Recipient.contact_id)
+        .where(*pending, Contact.email_status.not_in(SENDABLE))
+        .limit(5000)
+    ).all()  # fmt: skip
+    if not rows:
+        return
+    busy = bool(session.scalar(select(func.count()).select_from(ValidationRun).where(
+        ValidationRun.tenant_id == campaign.tenant_id,
+        ValidationRun.status.in_(("queued", "running")))))  # fmt: skip
+    asked = set(campaign.settings.get("verify_asked") or [])
+    closed = 0
+    for recipient, status, checked in rows:
+        checked_after = checked is not None and checked >= recipient.created_at
+        if status == "invalido" and checked_after:
+            recipient.status, recipient.next_send_at = "failed", None
+            recipient.error = "Se verificó antes de enviar: el correo no existe. No se envió."
+            closed += 1
+        elif str(recipient.contact_id) in asked and checked_after and not busy:
+            recipient.status, recipient.next_send_at = "failed", None
+            recipient.error = ("No se pudo verificar el correo antes de enviar: no se envió "
+                               "para cuidar la reputación de tu dominio.")  # fmt: skip
+            closed += 1
+    if busy:
+        return
+    todo = [r.contact_id for r, _s, _c in rows
+            if r.status in ("pending", "active") and str(r.contact_id) not in asked]  # fmt: skip
+    todo = todo[:PREVERIFY_BATCH]
+    if not todo:
+        return
+    from orkesta.validation.router import start_for
+
+    if start_for(session, campaign.tenant_id, campaign.created_by, todo,
+                 f"Verificación antes de enviar «{campaign.name[:80]}»"):  # fmt: skip
+        asked_now = [*list(asked), *(str(i) for i in todo)][-20000:]
+        campaign.settings = {**campaign.settings, "verify_asked": asked_now}
+
+
 def _probes_today(session: Session, mailbox: Mailbox, tz: ZoneInfo) -> int:
     """Primeros correos de hoy a direcciones estimadas (sin verificar) desde este buzón."""
     return int(session.scalar(
@@ -966,7 +1036,7 @@ def _probes_today(session: Session, mailbox: Mailbox, tz: ZoneInfo) -> int:
         .join(Recipient, Recipient.id == Message.recipient_id)
         .join(Contact, Contact.id == Recipient.contact_id)
         .where(Message.mailbox_id == mailbox.id, Message.sent_at >= _day_start(tz),
-               Message.step == 0, Contact.email_status == "estimado")
+               Message.step == 0, Contact.email_status.in_(UNSURE))
     ) or 0)  # fmt: skip
 
 
@@ -1017,8 +1087,9 @@ def _next_recipient(
     )
     if full:
         query = query.where(func.lower(func.split_part(Recipient.email, "@", 2)).not_in(full))
+    # Sin comprobar del todo: estimados y empresas que aceptan cualquier dirección.
     estimated = select(Contact.id).where(Contact.tenant_id == campaign.tenant_id,
-                                         Contact.email_status == "estimado")  # fmt: skip
+                                         Contact.email_status.in_(UNSURE))  # fmt: skip
     probing = probing_domains(session, campaign.tenant_id)
     if probing:
         query = query.where(~and_(
@@ -1029,6 +1100,14 @@ def _next_recipient(
     limit = effective_limit(session, mailbox)[0]
     if _probes_today(session, mailbox, tz) >= max(3, int(limit * PROBE_SHARE)):
         query = query.where(~and_(Recipient.step == 0, Recipient.contact_id.in_(estimated)))
+    # Con verificador conectado: el primer correo solo sale a direcciones comprobadas (o a
+    # empresas que aceptan cualquier dirección, que ningún verificador puede confirmar).
+    if verifier_ready(session):
+        sendable = select(Contact.id).where(
+            Contact.tenant_id == campaign.tenant_id,
+            Contact.email_status.in_(SENDABLE),
+        )
+        query = query.where(or_(Recipient.step > 0, Recipient.contact_id.in_(sendable)))
     # Primero los correos confiables; los estimados, después.
     risky = and_(Recipient.step == 0, Recipient.contact_id.in_(estimated))
     return session.scalars(
@@ -1542,6 +1621,11 @@ def tick(factory: sessionmaker[Session]) -> int:
             ).all()
             busy: set[uuid.UUID] = set()
             for campaign in campaigns:
+                try:
+                    with session.begin_nested():
+                        _preverify(session, campaign)
+                except Exception:
+                    logger.exception("preverify_failed")
                 if (campaign.settings or {}).get("auto"):
                     from orkesta.campaigns.autopilot import sync_list
 
