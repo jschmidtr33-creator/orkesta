@@ -964,6 +964,9 @@ def _full_domains(session: Session, campaign: Campaign, mailbox: Mailbox, tz: Zo
 UNSURE = ("estimado", "catch_all", "riesgoso")
 # Con verificador: estados a los que puede salir el primer correo.
 SENDABLE = ("valido", "catch_all", "riesgoso")
+# Contactos que trajo la persona (importados o creados a mano): se envían aunque el
+# verificador no los pueda confirmar; solo se frenan si se comprobó que el correo no existe.
+OWN_SOURCES = ("importacion", "manual")
 PREVERIFY_BATCH = 500
 
 
@@ -983,7 +986,8 @@ def verifier_ready(session: Session) -> bool:
 
 def _preverify(session: Session, campaign: Campaign) -> None:
     """Antes del primer correo, ORKESTA verifica cada dirección no comprobada. La que no
-    existe no se envía; la que no se pudo verificar, tampoco (para cuidar el dominio)."""
+    existe no se envía; la que no se pudo verificar, tampoco (para cuidar el dominio), salvo
+    que la persona la haya importado o creado: esa sale igual."""
     if not verifier_ready(session):
         return
     from orkesta.validation.models import ValidationRun
@@ -991,7 +995,7 @@ def _preverify(session: Session, campaign: Campaign) -> None:
     pending = (Recipient.campaign_id == campaign.id, Recipient.status.in_(("pending", "active")),
                Recipient.step == 0, Recipient.sent_count == 0)  # fmt: skip
     rows = session.execute(
-        select(Recipient, Contact.email_status, Contact.email_checked_at)
+        select(Recipient, Contact.email_status, Contact.email_checked_at, Contact.source)
         .join(Contact, Contact.id == Recipient.contact_id)
         .where(*pending, Contact.email_status.not_in(SENDABLE))
         .limit(5000)
@@ -1003,20 +1007,25 @@ def _preverify(session: Session, campaign: Campaign) -> None:
         ValidationRun.status.in_(("queued", "running")))))  # fmt: skip
     asked = set(campaign.settings.get("verify_asked") or [])
     closed = 0
-    for recipient, status, checked in rows:
+    for recipient, status, checked, source in rows:
         checked_after = checked is not None and checked >= recipient.created_at
         if status == "invalido" and checked_after:
             recipient.status, recipient.next_send_at = "failed", None
             recipient.error = "Se verificó antes de enviar: el correo no existe. No se envió."
             closed += 1
-        elif str(recipient.contact_id) in asked and checked_after and not busy:
+        elif (
+            str(recipient.contact_id) in asked
+            and checked_after
+            and not busy
+            and source not in OWN_SOURCES
+        ):
             recipient.status, recipient.next_send_at = "failed", None
             recipient.error = ("No se pudo verificar el correo antes de enviar: no se envió "
                                "para cuidar la reputación de tu dominio.")  # fmt: skip
             closed += 1
     if busy:
         return
-    todo = [r.contact_id for r, _s, _c in rows
+    todo = [r.contact_id for r, _s, _c, _o in rows
             if r.status in ("pending", "active") and str(r.contact_id) not in asked]  # fmt: skip
     todo = todo[:PREVERIFY_BATCH]
     if not todo:
@@ -1102,11 +1111,13 @@ def _next_recipient(
         query = query.where(~and_(Recipient.step == 0, Recipient.contact_id.in_(estimated)))
     # Con verificador conectado: el primer correo solo sale a direcciones comprobadas (o a
     # empresas que aceptan cualquier dirección, que ningún verificador puede confirmar).
+    # Los que importó o creó la persona salen siempre, salvo que se compruebe que no existen.
     if verifier_ready(session):
         sendable = select(Contact.id).where(
             Contact.tenant_id == campaign.tenant_id,
-            Contact.email_status.in_(SENDABLE),
-        )
+            or_(Contact.email_status.in_(SENDABLE),
+                and_(Contact.source.in_(OWN_SOURCES), Contact.email_status != "invalido")),
+        )  # fmt: skip
         query = query.where(or_(Recipient.step > 0, Recipient.contact_id.in_(sendable)))
     # Primero los correos confiables; los estimados, después.
     risky = and_(Recipient.step == 0, Recipient.contact_id.in_(estimated))
