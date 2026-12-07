@@ -590,7 +590,8 @@ def test_with_a_verifier_only_checked_addresses_get_the_first_email(
     client: TestClient, session_factory: sessionmaker[Session], database: tuple[str, str]
 ) -> None:
     """Con MillionVerifier conectado: el primer correo solo sale a direcciones comprobadas; las
-    demás se verifican antes; la que no existe o no se pudo verificar no se envía."""
+    demás se verifican antes; la que no existe o no se pudo verificar no se envía. Los
+    contactos que importó la persona salen igual, salvo que se compruebe que no existen."""
     from datetime import UTC, datetime
 
     from orkesta.campaigns.models import Campaign, Mailbox, Recipient
@@ -613,10 +614,16 @@ def test_with_a_verifier_only_checked_addresses_get_the_first_email(
         s.add(mb)
         s.flush()
         made = {}
-        for name, status in (("ok", "valido"), ("duda", "desconocido"), ("nunca", "sin_validar")):
+        for name, status, source in (
+            ("ok", "valido", "investigacion"),
+            ("duda", "desconocido", "investigacion"),
+            ("nunca", "sin_validar", "investigacion"),
+            ("mio", "sin_validar", "importacion"),
+            ("mio2", "sin_validar", "importacion"),
+        ):
             contact = Contact(tenant_id=tid, dedup_key=name, first_name=name, last_name="B",
                               full_name=f"{name} B", email=f"{name}@x.co", status="nuevo",
-                              email_status=status, source="manual", search_text="")  # fmt: skip
+                              email_status=status, source=source, search_text="")  # fmt: skip
             s.add(contact)
             s.flush()
             r = Recipient(tenant_id=tid, campaign_id=c.id, contact_id=contact.id,
@@ -625,27 +632,42 @@ def test_with_a_verifier_only_checked_addresses_get_the_first_email(
             s.flush()
             made[name] = (contact, r)
         assert svc.verifier_ready(s)
-        # Solo el comprobado puede recibir el primer correo.
-        nxt = svc._next_recipient(s, c, mb, svc._tz("America/Bogota"))
-        assert nxt is not None and nxt.id == made["ok"][1].id
-        made["ok"][1].status = "completed"
-        s.flush()
+        # Solo el comprobado y los importados pueden recibir el primer correo.
+        allowed = {made[k][1].id for k in ("ok", "mio", "mio2")}
+        for _ in range(3):
+            nxt = svc._next_recipient(s, c, mb, svc._tz("America/Bogota"))
+            assert nxt is not None and nxt.id in allowed
+            allowed.discard(nxt.id)
+            nxt.status = "completed" if nxt.id == made["ok"][1].id else "pending"
+            nxt.next_send_at = svc.now() + timedelta(days=1)
+            s.flush()
+        assert not allowed
         assert svc._next_recipient(s, c, mb, svc._tz("America/Bogota")) is None
+        for k in ("mio", "mio2"):
+            made[k][1].next_send_at = svc.now()
         # Los no comprobados se mandan a verificar una sola vez.
         svc._preverify(s, c)
         run = s.scalars(select(ValidationRun)).one()
-        assert sorted(run.scope["ids"]) == sorted(str(made[k][0].id) for k in ("duda", "nunca"))
-        # Resultado: «duda» no existe, «nunca» quedó sin poder verificarse.
+        assert sorted(run.scope["ids"]) == sorted(
+            str(made[k][0].id) for k in ("duda", "nunca", "mio", "mio2")
+        )
+        # Resultado: «duda» no existe, «nunca» quedó sin poder verificarse; de los importados,
+        # uno no se pudo verificar (sale igual) y el otro no existe (no sale).
         run.status = "completed"
         later = datetime.now(UTC)
-        made["duda"][0].email_status, made["duda"][0].email_checked_at = "invalido", later
-        made["nunca"][0].email_status, made["nunca"][0].email_checked_at = "desconocido", later
+        for k, st in (("duda", "invalido"), ("nunca", "desconocido"), ("mio", "desconocido"),
+                      ("mio2", "invalido")):  # fmt: skip
+            made[k][0].email_status, made[k][0].email_checked_at = st, later
         s.flush()
         svc._preverify(s, c)
         assert made["duda"][1].status == "failed" and "no existe" in (made["duda"][1].error or "")
         assert made["nunca"][1].status == "failed" and "No se pudo verificar" in (
             made["nunca"][1].error or ""
         )
+        assert made["mio"][1].status == "pending" and made["mio"][1].error is None
+        assert made["mio2"][1].status == "failed"
+        nxt = svc._next_recipient(s, c, mb, svc._tz("America/Bogota"))
+        assert nxt is not None and nxt.id == made["mio"][1].id
         assert s.scalar(select(func.count()).select_from(ValidationRun)) == 1
 
 
