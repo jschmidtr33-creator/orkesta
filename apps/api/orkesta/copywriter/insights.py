@@ -19,14 +19,15 @@ from orkesta.campaigns.service import step_content
 from orkesta.campaigns.templating import html_to_text
 
 MIN_SENT = 15  # envíos mínimos para juzgar un correo
-_VAR = re.compile(r"\{\{\s*([a-z_]+)")
 _WORD = re.compile(r"[\wáéíóúñü]+", re.IGNORECASE)
 _CACHE: dict[uuid.UUID, tuple[float, dict[str, Any]]] = {}
 
 
 def _features(subject: str, body: str) -> dict[str, Any]:
     text = html_to_text(body or "")
-    variables = set(_VAR.findall(f"{subject} {body}"))
+    from orkesta.campaigns.templating import variables as _found
+
+    variables = {v[0] for v in _found(f"{subject} {body}")}
     last = text.strip().rstrip()[-200:]
     return {
         "subject_words": len(_WORD.findall(subject)),
