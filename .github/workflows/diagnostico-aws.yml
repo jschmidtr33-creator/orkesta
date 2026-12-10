@@ -26,15 +26,13 @@ jobs:
           install -m 600 /dev/null key.pem && printf '%s\n' "$KEY" > key.pem
           echo "SSH=ssh -i key.pem -o StrictHostKeyChecking=accept-new ubuntu@$HOST" >> "$GITHUB_ENV"
 
-      - name: Envíos de hoy
+      - name: Variables de campañas recientes
         run: |
           $SSH 'sudo bash -s' <<'REMOTE' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<correo>/g; s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<ip>/g'
           cd /opt/orkesta
           q() { docker compose exec -T db psql -U postgres -d orkesta -At -F ' | ' -c "$1" </dev/null; }
-          echo "==> Claves de buscadores en el servidor: serper=$(grep -c '^SERPER_API_KEY=.\+' .env) brave_env=$(grep -c '^BRAVE' .env)"
-          echo "==> Brave guardado en la app: $(q "SELECT count(*) FROM orkesta.platform_settings WHERE key ILIKE '%brave%' OR key ILIKE '%search%'")"
-          echo "==> Búsquedas web en caché, últimos 30 días: proveedor | n"
-          q "SELECT split_part(url,'://',1), count(*) FROM orkesta.web_cache WHERE fetched_at > now()-interval '30 days' AND (url LIKE 'serper%' OR url LIKE 'brave%' OR url LIKE '%google.serper%') GROUP BY 1;"
-          echo "==> Búsquedas de Prospección (30 días): corridas | personas encontradas | con correo"
-          q "SELECT count(*), sum(coalesce((totals->>'people')::int,0)), sum(coalesce((totals->>'with_email')::int,0)) FROM orkesta.research_runs WHERE created_at > now()-interval '30 days';"
+          echo "==> Campañas de los últimos 3 días: id corto | estado | variables en asunto/cuerpo (texto original) | tiene versión B"
+          q "SELECT left(c.id::text,8), c.status, (SELECT string_agg(DISTINCT m[1], ' ') FROM jsonb_array_elements(c.steps) st, regexp_matches(st::text, '(\{\{.{0,60}?\}\})', 'g') m), (SELECT bool_or(st ? 'variant_b' AND st->'variant_b' <> 'null'::jsonb) FROM jsonb_array_elements(c.steps) st) FROM orkesta.campaigns c WHERE c.updated_at > now()-interval '3 days' OR c.created_at > now()-interval '3 days' ORDER BY c.created_at DESC LIMIT 25;"
+          echo "==> Destinatarios de esas campañas: id corto | total | sin nombre | sin empresa | origen"
+          q "SELECT left(r.campaign_id::text,8), count(*), count(*) FILTER (WHERE coalesce(ct.first_name,'')=''), count(*) FILTER (WHERE coalesce(ct.company_name,'')=''), string_agg(DISTINCT ct.source, ',') FROM orkesta.campaign_recipients r JOIN orkesta.contacts ct ON ct.id=r.contact_id JOIN orkesta.campaigns c ON c.id=r.campaign_id WHERE c.created_at > now()-interval '3 days' OR c.updated_at > now()-interval '3 days' GROUP BY 1 LIMIT 25;"
           REMOTE
