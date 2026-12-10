@@ -30,7 +30,44 @@ VARIABLES = {
     "reto": "Reto de su área",
     "industria": "Su industria",
 }
-_VAR = re.compile(r"\{\{\s*([a-z_]+)\s*(?:\|\s*([^}]*))?\}\}")
+# Se acepta como la escriba la persona: {{Nombre}}, {{ NOMBRE }}, {{país}}, {{first_name}},
+# {{Nombre de la empresa}}… y aunque el editor haya metido etiquetas HTML entre las llaves.
+_VAR = re.compile(r"\{\{((?:(?!\}\}).){1,200}?)\}\}", re.S)
+_TAG = re.compile(r"<[^>]*>")
+ALIASES = {
+    "primer_nombre": "nombre", "first_name": "nombre", "firstname": "nombre", "name": "nombre",
+    "nombres": "nombre", "contacto": "nombre",
+    "apellidos": "apellido", "last_name": "apellido", "lastname": "apellido",
+    "full_name": "nombre_completo", "fullname": "nombre_completo",
+    "nombre_y_apellido": "nombre_completo",
+    "compania": "empresa", "company": "empresa", "company_name": "empresa",
+    "organizacion": "empresa", "nombre_empresa": "empresa", "nombre_de_la_empresa": "empresa",
+    "empresa_nombre": "empresa", "cuenta": "empresa",
+    "puesto": "cargo", "title": "cargo", "job_title": "cargo",
+    "city": "ciudad", "country": "pais", "sender": "remitente", "mi_nombre": "remitente",
+    "tu_nombre": "remitente", "industry": "industria", "sector": "industria",
+}  # fmt: skip
+
+
+def canonical(raw: str) -> str:
+    """Nombre normalizado de una variable: sin mayúsculas, tildes, espacios ni HTML."""
+    import unicodedata
+
+    text = html.unescape(_TAG.sub("", raw)).replace("\xa0", " ").strip().lower()
+    text = "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
+    text = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+    return ALIASES.get(text, text)
+
+
+def variables(text: str) -> list[tuple[str, str | None, str]]:
+    """Variables del texto: (nombre normalizado, respaldo o None, texto original)."""
+    found = []
+    for match in _VAR.finditer(text or ""):
+        name, _, fallback = match.group(1).partition("|")
+        found.append((canonical(name), fallback if "|" in match.group(1) else None, match.group(0)))
+    return found
+
+
 _URL = re.compile(r"(https?://[^\s<>\"')]+)")
 
 
@@ -73,12 +110,15 @@ def render(text: str, values: dict[str, str], *, escape: bool = False) -> tuple[
     missing: list[str] = []
 
     def repl(match: re.Match[str]) -> str:
-        name, fallback = match.group(1), match.group(2)
+        raw, bar, fallback_raw = match.group(1).partition("|")
+        name = canonical(raw)
+        fallback = html.unescape(_TAG.sub("", fallback_raw)) if bar else None
         value = values.get(name, "")
         if value:
             return html.escape(value) if escape else value
         if fallback is not None:
-            return fallback.strip()
+            fallback = fallback.strip()
+            return html.escape(fallback) if escape else fallback
         missing.append(name)
         return ""
 

@@ -12,7 +12,7 @@ from orkesta.campaigns.templating import html_to_text
 from orkesta.copywriter.knowledge import CLICHES, SPAM_WORDS
 from orkesta.engine.normalize.text import fold
 
-_VAR = re.compile(r"\{\{\s*([a-z_]+)[^}]*\}\}")
+_VAR = re.compile(r"\{\{\s*([^}|]+?)\s*(?:\|[^}]*)?\}\}")
 _LINK = re.compile(r"https?://|<a\s", re.IGNORECASE)
 _WORD = re.compile(r"[\wáéíóúñü]+", re.IGNORECASE)
 
@@ -82,7 +82,9 @@ def analyze(subject: str, body_html: str, *, step: int = 0, language: str = "es"
         )
 
     # Personalización
-    variables = set(_VAR.findall((subject or "") + " " + (body_html or "")))
+    from orkesta.campaigns.templating import variables as _found
+
+    variables = {v[0] for v in _found((subject or "") + " " + (body_html or ""))}
     if {"nombre", "nombre_completo"} & variables and (
         {"empresa", "cargo", "reto", "industria"} & variables
     ):

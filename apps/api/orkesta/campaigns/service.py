@@ -790,9 +790,10 @@ def validate_for_launch(session: Session, campaign: Campaign) -> list[str]:
             if len(step["body"].strip()) < 10:
                 problems.append(f"El correo {i} está vacío.")
             for part in (step["subject"], step["body"]):
-                for name in templating._VAR.findall(part):
-                    if name[0] not in templating.VARIABLES:
-                        problems.append(f"La variable {{{{{name[0]}}}}} no existe (correo {i}).")
+                for name, _fb, raw in templating.variables(part):
+                    if name not in templating.VARIABLES:
+                        shown = templating._TAG.sub("", raw)
+                        problems.append(f"La variable {shown} no existe (correo {i}).")
     return problems
 
 
